@@ -4,6 +4,7 @@
 #include "DialogBase.h"
 #include "Renderer.h"
 #include "ToolchainDetect.h"
+#include "ScrollBar.h"
 #include "Widgets.h"
 #include <map>
 #include <string>
@@ -55,45 +56,103 @@ private:
     bool onAltKey(char lower) override;
     bool onMouseClick(const MEVENT& ev, int startx, int starty) override;
     bool onPlaceCursor(Renderer& renderer, int sx, int sy) override;
+    void onTabPageChanged(int active) override;
 
-    //  Layout. Rows: title border, blank, "In use" + its path, blank, compiler
-    //  combo, its description (as many rows as the longest one needs), blank,
-    //  path field + Browse, Browse's shadow, note, blank, buttons, their
-    //  shadow, bottom border.
-    static constexpr int W        = 72;
-    static constexpr int CUR_Y    = 2;
-    static constexpr int CURP_Y   = 3;
-    static constexpr int KIND_Y   = 5;
-    static constexpr int DESC_Y   = 6;
-    static constexpr int FIELD_X  = 13;
-    static constexpr int DESC_W   = W - 3 - FIELD_X; // the description's column width
-    static constexpr int DESC_MAX = 6;               // keeps the dialog within 25 rows
+    //  Pages of the tab control.
+    static constexpr int PAGE_USE  = 0;    // the compiler builds are run with
+    static constexpr int PAGE_NEW  = 1;    // introduce one gedi has no definition for
+    static constexpr int PAGE_LIST = 2;    // every definition, with its own setup
 
-    // Rows the longest description of a selectable compiler wraps to.
-    static int descRowsNeeded();
+    //  Layout. The "in use" header stays on every page - it is the dialog's
+    //  subject - then the tab bar, the page, and the buttons.
+    static constexpr int W         = 76;
+    static constexpr int INNER_W   = W - 4;
+    static constexpr int CUR_Y     = 1;
+    static constexpr int CURP_Y    = 2;
+    static constexpr int TAB_Y     = 4;    // the control draws its rule on TAB_Y+1
+    static constexpr int CONTENT_Y = 6;
+    static constexpr int CONTENT_H = 12;
+    static constexpr int BTN_Y     = CONTENT_Y + CONTENT_H + 1;
+    static constexpr int H         = BTN_Y + 3;
+
+    static constexpr int FIELD_X   = 15;
+    static constexpr int BROWSE_X  = W - 14;
+    static constexpr int BROWSE_W  = 9;                      // " &Browse "
+    static constexpr int FIELD_W   = BROWSE_X - FIELD_X - 2;
+    static constexpr int DESC_W    = W - 3 - FIELD_X;
+    static constexpr int DESC_MAX  = 3;                      // rows the page gives it
+
+    //  Page 3: the list on the left, one compiler's setup on the right.
+    static constexpr int LIST_X    = 3;
+    static constexpr int LIST_W    = 26;
+    static constexpr int LIST_ROWS = 9;
+    static constexpr int RIGHT_X   = LIST_X + LIST_W + 2;
+    static constexpr int RIGHT_W   = W - RIGHT_X - 3;
+
     static std::vector<std::string> wrapDescription(const std::string& text);
-    int pathY() const  { return DESC_Y + desc_rows_ + 1; }
-    int noteY() const  { return pathY() + 2; }
-    int btnY() const   { return noteY() + 2; }        // shadow on the row below
-    static int height(int desc_rows) { return DESC_Y + desc_rows + 1 + 2 + 2 + 3; }
-    static constexpr int BROWSE_X = W - 14;
-    static constexpr int BROWSE_W = 9;               // " &Browse "
-    static constexpr int FIELD_W  = BROWSE_X - FIELD_X - 2;
 
-    void refreshDefinitions(const std::string& select_id);   // after the registry changed
+    //  Focus groups: the tab bar, then the page's own controls.
+    static constexpr int GRP_TABS     = 0;
+    static constexpr int GRP_PAGE     = 1;
+
+    //  Inner focus stops, per page.
+    static constexpr int USE_KIND     = 0;   // the compiler combo
+    static constexpr int USE_PATH     = 1;
+    static constexpr int USE_BROWSE   = 2;
+
+    static constexpr int NEW_NAME     = 0;
+    static constexpr int NEW_EXE      = 1;
+    static constexpr int NEW_BROWSE   = 2;
+    static constexpr int NEW_BASE     = 3;
+    static constexpr int NEW_CROSS    = 4;
+    static constexpr int NEW_CREATE   = 5;
+
+    static constexpr int LST_LIST     = 0;
+    static constexpr int LST_PATH     = 1;
+    static constexpr int LST_INC      = 2;
+    static constexpr int LST_LIB      = 3;
+    static constexpr int LST_LOCATE   = 4;
+    static constexpr int LST_TEST     = 5;
+    static constexpr int LST_USE      = 6;
+
+    int  page() const;
+    const std::vector<int>& pageStops() const;   // inner stops of the active page
+
+    //  Page 1
+    void refreshDefinitions(const std::string& select_id);
     const compilers::Definition& selected() const { return *defs_[sel_]; }
-    void select(int i);                 // pick definition i
-    bool pathUsable() const;            // false for compilers that locate themselves (MSVC)
-    void probe();                       // refresh pending_ / error_ / warning_
+    void select(int i);
+    bool pathUsable() const;
+    void probe();
     bool apply();                       // record the pick and make the editor use it
     void browse();
     void pressBrowse();
-    void introduce();                   // New...: define a compiler gedi does not know
+    void drawUsePage(Renderer& r, int sx, int sy);
+    HandleResult keyUsePage(wint_t ch);
+
+    //  Page 2 - what the separate New Compiler dialog used to ask.
+    struct Base { std::string id, label; };
+    void suggestNew();                  // name, base and cross from the executable
+    void browseNew();
+    bool createNew();                   // writes the definition; true on success
+    void drawNewPage(Renderer& r, int sx, int sy);
+    HandleResult keyNewPage(wint_t ch);
+
+    //  Page 3
+    void syncListSelection();           // the right-hand side follows the list
+    void locateInList();
+    void testInList();
+    bool useFromList();                 // make the highlighted compiler the current one
+    void drawListPage(Renderer& r, int sx, int sy);
+    HandleResult keyListPage(wint_t ch);
+    // Semicolon-separated text <-> a directory list, which is how the two
+    // directory fields are edited and how the toolchain stores them.
+    static std::vector<std::string> splitDirs(const std::string& text);
+    static std::string joinDirs(const std::vector<std::string>& dirs);
 
     Renderer&    renderer_;
     BuildSystem& buildSystem_;
     Config&      config_;
-    int          desc_rows_;            // rows the description area has
 
     std::vector<const compilers::Definition*> defs_;   // the selectable compilers
     std::vector<std::string> names_;                    // their names, for the combo
@@ -103,81 +162,38 @@ private:
     LineField path_;
 
     bool dirty_   = true;               // the pick changed; re-probe before drawing
-    bool changed_ = false;              // the user actually touched it; Ok applies
+    bool changed_ = false;              // the user touched it; Ok applies
     toolchain::Setup pending_;          // what the current pick resolves to
     std::string error_;
-    std::string warning_;               // the executable looks like a different compiler
-    std::string info_;                  // what Browse found out about the executable
+    std::string warning_;
+    std::string info_;
     std::string current_desc_;          // version banner of the compiler in use
-    std::string current_name_;          // name of the compiler in use
+    std::string current_name_;
 
-    static constexpr int GRP_COMPILER = 0;
-    static constexpr int INNER_KIND   = 0;
-    static constexpr int INNER_PATH   = 1;
-    static constexpr int INNER_BROWSE = 2;
-    static constexpr int BTN_COUNT    = 3;     // Ok / New / Cancel
-};
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// NewCompilerDialog - introduces a compiler gedi has no definition for.
-//
-// Asks for a name, the executable and what it is like - GCC-, Clang-, MSVC- or
-// Open Watcom-compatible, or generic - and whether it is a cross compiler; the
-// executable is probed to suggest the answers. Create writes a definition file
-// for it to the user's compilers directory, inheriting the chosen kind.
-// ═══════════════════════════════════════════════════════════════════════════════
-
-class NewCompilerDialog : private DialogBase {
-public:
-    // Returns the new definition's id, or "" when cancelled. `exe` is the
-    // executable to start from, and on return the one chosen.
-    static std::string show(Renderer& renderer, std::string& exe);
-
-private:
-    NewCompilerDialog(Renderer& renderer, const std::string& exe);
-
-    void onInit() override;
-    void onDraw(Renderer& renderer, int startx, int starty) override;
-    HandleResult onKey(wint_t ch) override;
-    bool onTab(bool forward) override;
-    bool onAltKey(char lower) override;
-    bool onMouseClick(const MEVENT& ev, int startx, int starty) override;
-    bool onPlaceCursor(Renderer& renderer, int sx, int sy) override;
-
-    static constexpr int W        = 68;
-    static constexpr int NAME_Y   = 2;
-    static constexpr int EXE_Y    = 4;
-    static constexpr int BASE_Y   = 7;               // first base row
-    static constexpr int FIELD_X  = 15;
-    static constexpr int BROWSE_X = W - 14;
-    static constexpr int BROWSE_W = 9;
-    static constexpr int NAME_W   = W - FIELD_X - 4;
-    static constexpr int EXE_W    = BROWSE_X - FIELD_X - 2;
-    // Rows below the bases: blank, cross-compiler checkbox, blank, buttons,
-    // their shadow, bottom border.
-    int crossY() const { return BASE_Y + (int)bases_.size() + 1; }
-    int btnY()   const { return crossY() + 2; }
-    static int height(int bases) { return BASE_Y + bases + 6; }
-
-    void suggest();                     // name, base and cross from the executable
-    void browse();
-    void pressBrowse();
-
-    Renderer& renderer_;
-    LineField name_;
-    LineField exe_;
-    bool name_edited_ = false;          // the user typed a name: stop suggesting one
-    struct Base { std::string id, label; };
-    static std::vector<Base> availableBases();   // the kinds a new compiler can be based on
+    //  Page 2 state
+    LineField new_name_;
+    LineField new_exe_;
+    bool      new_name_edited_ = false;
     std::vector<Base> bases_;
-    int  base_  = 0;
-    bool cross_ = false;
-    std::string created_;               // the id written, once Create succeeded
+    int       new_base_  = 0;
+    int       new_base_cursor_ = 0;
+    bool      new_cross_ = false;
+    std::string new_note_;
 
-    static constexpr int INNER_NAME   = 0;
-    static constexpr int INNER_EXE    = 1;
-    static constexpr int INNER_BROWSE = 2;
-    static constexpr int INNER_BASE   = 3;
-    static constexpr int INNER_CROSS  = 4;
-    static constexpr int BTN_COUNT    = 2;     // Create / Cancel
+    //  Page 3 state
+    int       list_cursor_ = 0;
+    int       list_top_    = 0;
+    LineField list_path_;
+    LineField list_inc_;
+    LineField list_lib_;
+    std::string list_note_;
+    int       list_note_color_ = 0;     // 0 = plain, 1 = error
+    // What each compiler was given, kept while the dialog is open so switching
+    // between them in the list loses nothing.
+    struct Dirs { std::string include, lib; };
+    std::map<std::string, Dirs>        list_dirs_;
+    std::map<std::string, std::string> list_paths_;
+    ScrollBar list_bar_;
+
+    static constexpr int BTN_COUNT = 2;     // Ok / Cancel
 };

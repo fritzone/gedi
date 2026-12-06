@@ -118,12 +118,28 @@ static std::string startDirFor(const std::string& current)
 //  CompilerDialog
 // ─────────────────────────────────────────────────────────────────────────────
 
+// The kinds a new compiler definition can inherit from - one list, used by the
+// New Compiler page of CompilerDialog.
+static std::vector<std::pair<std::string, std::string>> compilerBases()
+{
+    static const std::pair<const char*, const char*> kBases[] = {
+        { "gcc",     "GCC-compatible: GCC's options, -o, -std=" },
+        { "clang",   "Clang-compatible: GCC's options, Clang's set-up" },
+        { "msvc",    "MSVC-compatible: cl.exe's options" },
+        { "watcom",  "Open Watcom-compatible: owcc's options" },
+        { "generic", "Generic: no options of its own, just -o" },
+    };
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& [id, label] : kBases)
+        if (compilers::Registry::instance().find(id)) out.emplace_back(id, label);
+    return out;
+}
+
 CompilerDialog::CompilerDialog(Renderer& renderer, BuildSystem& buildSystem, Config& config)
-    : DialogBase("Compiler Options", W, height(descRowsNeeded()))
+    : DialogBase("Compiler Options", W, H)
     , renderer_   (renderer)
     , buildSystem_(buildSystem)
     , config_     (config)
-    , desc_rows_  (descRowsNeeded())
 {
     const Toolchain& tc = config_.toolchain;
     const compilers::Definition& cur =
@@ -131,27 +147,26 @@ CompilerDialog::CompilerDialog(Renderer& renderer, BuildSystem& buildSystem, Con
     current_name_ = cur.name;
     paths_[cur.id] = tc.cxx;
     refreshDefinitions(cur.id);
+
+    // What the compiler in use was given keeps showing up on the third page.
+    list_dirs_[cur.id] = Dirs{ joinDirs(tc.include_dirs), joinDirs(tc.lib_dirs) };
+    list_paths_[cur.id] = tc.cxx;
+
+    for (const auto& [id, label] : compilerBases())
+        bases_.push_back(Base{ id, label });
 }
 
 // A description broken into lines of the description column's width: at
 // spaces, or inside a word too long for a line.
 std::vector<std::string> CompilerDialog::wrapDescription(const std::string& text)
 {
-    std::vector<std::string> lines;
+    std::vector<std::string> out;
     for (std::string l : wrap_text(text, DESC_W)) {
-        if (l.empty() && lines.empty()) continue;
-        while ((int)l.size() > DESC_W) { lines.push_back(l.substr(0, DESC_W)); l.erase(0, DESC_W); }
-        lines.push_back(l);
+        while ((int)l.size() > DESC_W) { out.push_back(l.substr(0, DESC_W)); l.erase(0, DESC_W); }
+        out.push_back(l);
     }
-    return lines;
-}
-
-int CompilerDialog::descRowsNeeded()
-{
-    int rows = 1;
-    for (const compilers::Definition* d : compilers::Registry::instance().selectable())
-        rows = std::max(rows, (int)wrapDescription(d->description).size());
-    return std::min(rows, DESC_MAX);
+    if (out.size() > (size_t)DESC_MAX) out.resize(DESC_MAX);
+    return out;
 }
 
 void CompilerDialog::show(Renderer& renderer, BuildSystem& buildSystem, Config& config)
@@ -160,30 +175,52 @@ void CompilerDialog::show(Renderer& renderer, BuildSystem& buildSystem, Config& 
     dlg.run(renderer);
 }
 
-// (Re)read the selectable compilers - the registry is rebuilt when one is
-// introduced, which moves every definition - and select `select_id`.
+std::vector<std::string> CompilerDialog::splitDirs(const std::string& text)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : text) {
+        if (c == ';') { if (!cur.empty()) out.push_back(cur); cur.clear(); }
+        else          cur += c;
+    }
+    if (!cur.empty()) out.push_back(cur);
+    for (auto& d : out) {
+        while (!d.empty() && (d.front() == ' ' || d.front() == '\t')) d.erase(d.begin());
+        while (!d.empty() && (d.back()  == ' ' || d.back()  == '\t')) d.pop_back();
+    }
+    out.erase(std::remove_if(out.begin(), out.end(),
+                             [](const std::string& d) { return d.empty(); }), out.end());
+    return out;
+}
+
+std::string CompilerDialog::joinDirs(const std::vector<std::string>& dirs)
+{
+    std::string out;
+    for (const auto& d : dirs) { if (!out.empty()) out += ';'; out += d; }
+    return out;
+}
+
+int CompilerDialog::page() const
+{
+    return groups()[GRP_TABS].tabcontrols[0].activeTab();
+}
+
 void CompilerDialog::refreshDefinitions(const std::string& select_id)
 {
-    if (!defs_.empty()) paths_[selected().id] = path_.text;
+    if (!path_.text.empty() && sel_ < (int)defs_.size())
+        paths_[defs_[sel_]->id] = path_.text;
 
-    defs_ = compilers::Registry::instance().selectable();
+    defs_  = compilers::Registry::instance().selectable();
     names_.clear();
     sel_ = 0;
-    int width = 20;
     for (int i = 0; i < (int)defs_.size(); ++i) {
         names_.push_back(defs_[i]->name);
-        width = std::max(width, (int)defs_[i]->name.size() + 6);
         if (defs_[i]->id == select_id) sel_ = i;
     }
-    width = std::min(width, W - FIELD_X - 4);
-    combo_ = ComboBox(names_, sel_, FIELD_X, KIND_Y, width);
-
-    // The path for the selection: what was last left there, or else that
-    // compiler as found on PATH - never another compiler's path.
-    const compilers::Definition& d = selected();
-    std::string& p = paths_[d.id];
-    if (p.empty() && pathUsable()) p = compilers::Registry::instance().findOnPath(d);
-    path_.set(p);
+    combo_ = ComboBox{ names_, sel_, FIELD_X, CONTENT_Y, FIELD_W };
+    auto it = paths_.find(select_id);
+    path_.set(it != paths_.end() ? it->second : toolchain::findOnPath(setupKind(selected().setup)));
+    list_cursor_ = std::min(list_cursor_, std::max(0, (int)defs_.size() - 1));
 }
 
 bool CompilerDialog::pathUsable() const
@@ -208,8 +245,6 @@ void CompilerDialog::probe()
     const compilers::Definition& d = selected();
     const toolchain::Kind k = setupKind(d.setup);
 
-    // Visual Studio locates itself; the rest are built from the path given, and
-    // an empty one is "not answered yet" rather than something to complain about.
     if (k == toolchain::Kind::Msvc)       pending_ = toolchain::detectMsvc(error_);
     else if (path_.text.empty())          return;
     else if (k == toolchain::Kind::None)  pending_ = toolchain::fromPathPlain(path_.text, error_);
@@ -217,72 +252,14 @@ void CompilerDialog::probe()
     if (!pending_.ok()) return;
 
     pending_.definition = d.id;
-    // A different definition fitting better is worth saying - a cross compiler
-    // picked as plain GCC would otherwise have its programs "run" here.
     const compilers::Definition* ident = compilers::Registry::instance().identify(pending_.cxx);
     if (ident && ident->id != d.id)
         warning_ = "This looks like " + ident->name + " rather than " + d.name + ".";
 }
 
-void CompilerDialog::onInit()
-{
-    {
-        FocusGroup g;
-        g.title = ""; g.hotkey = '\0';
-        g.box_w = 0; g.box_h = 0; g.box_x = 0; g.box_y = 0;
-        g.draw_widgets_manually = true;
-        addGroup(std::move(g));
-    }
-
-    current_desc_ = toolchain::versionOf(config_.toolchain.cxx);
-
-    addButtons(ButtonRow{
-        .buttons = {
-            Button{
-                .label = " &Ok ",
-                .x = W/2 - 17, .y = btnY(),
-                .on_activate = [this]() -> HandleResult {
-                    if (changed_) {
-                        if (dirty_) { probe(); dirty_ = false; }
-                        if (!pending_.ok()) {
-                            MessageDialog::show(renderer_,
-                                error_.empty() ? std::string("No compiler was selected.") : error_);
-                            return HandleResult::CONTINUE;
-                        }
-                        if (!apply()) return HandleResult::CONTINUE;
-                    }
-                    result().accept();
-                    return HandleResult::CLOSE;
-                }
-            },
-            Button{
-                .label = " &New... ",
-                .x = W/2 - 7, .y = btnY(),
-                .on_activate = [this]() -> HandleResult {
-                    introduce();
-                    return HandleResult::CONTINUE;
-                }
-            },
-            Button{
-                .label = " &Cancel ",
-                .x = W/2 + 5, .y = btnY(),
-                .on_activate = [this]() -> HandleResult {
-                    result().cancel();
-                    return HandleResult::CLOSE;
-                }
-            },
-        }
-    });
-
-    setGroupFocus(GRP_COMPILER);
-    groups()[GRP_COMPILER].inner_focus = INNER_KIND;
-}
-
 bool CompilerDialog::apply()
 {
     std::string err;
-    // Keep the python already recorded - write() merges, so nothing else in the
-    // file (pkg-config, the --ignore-dependencies opt-out) is disturbed either.
     if (!toolchain::write(pending_, config_.toolchain.python3, err)) {
         MessageDialog::show(renderer_, "The compiler could not be saved:\n" + err);
         return false;
@@ -300,7 +277,16 @@ bool CompilerDialog::apply()
     tc.bin_dirs   = pending_.bin_dirs;
     tc.env        = pending_.env;
 
-    // Make this process - and everything it spawns from now on - use it.
+    // The directories recorded for this compiler travel with it: BuildSystem
+    // turns them into the definition's own include and library switches.
+    auto it = list_dirs_.find(d.id);
+    tc.include_dirs = it != list_dirs_.end() ? splitDirs(it->second.include)
+                                             : std::vector<std::string>{};
+    tc.lib_dirs     = it != list_dirs_.end() ? splitDirs(it->second.lib)
+                                             : std::vector<std::string>{};
+    if (!toolchain::writeDirs(tc.include_dirs, tc.lib_dirs, err))
+        MessageDialog::show(renderer_, "The directories could not be saved:\n" + err);
+
     DependencyChecker::applyToolchainEnv(tc);
     buildSystem_.setConfig(config_);
     buildSystem_.toolchainChanged();
@@ -310,6 +296,10 @@ bool CompilerDialog::apply()
     changed_      = false;
     return true;
 }
+
+// ---------------------------------------------------------------------------
+//  Page 1: the compiler in use
+// ---------------------------------------------------------------------------
 
 void CompilerDialog::browse()
 {
@@ -325,10 +315,8 @@ void CompilerDialog::browse()
     };
     const std::string picked = pickExecutable(renderer_, "Locate the compiler", filters,
                                               startDirFor(path_.text));
-    if (picked.empty()) return;         // cancelled - leave the field alone
+    if (picked.empty()) return;
 
-    // Whatever was picked, find out what it is: a known compiler switches the
-    // selection to it; an unknown one is pointed at New...
     const compilers::Definition* ident = compilers::Registry::instance().identify(picked);
     if (ident && ident->id != d.id) {
         paths_[ident->id] = picked;
@@ -336,263 +324,467 @@ void CompilerDialog::browse()
         info_ = "Recognised as " + ident->name + ".";
     } else {
         path_.set(picked);
-        info_ = ident ? "" : "gedi does not recognise this compiler - New... introduces it.";
+        info_ = ident ? "" : "gedi does not recognise this compiler - the New Compiler page introduces it.";
     }
     dirty_ = changed_ = true;
 }
 
 void CompilerDialog::pressBrowse()
 {
-    setGroupFocus(GRP_COMPILER);
-    groups()[GRP_COMPILER].inner_focus = INNER_BROWSE;
+    setGroupFocus(GRP_PAGE);
+    groups()[GRP_PAGE].inner_focus = USE_BROWSE;
     armCustomPress([this]() { browse(); return HandleResult::CONTINUE; });
 }
 
-void CompilerDialog::introduce()
+void CompilerDialog::drawUsePage(Renderer& renderer, int sx, int sy)
 {
-    std::string exe = path_.text;
-    const std::string id = NewCompilerDialog::show(renderer_, exe);
-    if (id.empty()) return;
-    paths_[id] = exe;
-    refreshDefinitions(id);
-    info_ = "Introduced " + selected().name + ". Its definition: " +
-            selected().source.string();
-    dirty_ = changed_ = true;
-}
-
-void CompilerDialog::onDraw(Renderer& renderer, int sx, int sy)
-{
-    // The combo may have been changed by a click in its dropdown.
     if (combo_.selected_idx != sel_) select(combo_.selected_idx);
     if (dirty_) { probe(); dirty_ = false; }
 
-    const bool grp_focused = (getFocusedGroup() == GRP_COMPILER);
-    const int  inner       = groups()[GRP_COMPILER].inner_focus;
-    const int  textw       = W - 6;
+    const bool grp = (getFocusedGroup() == GRP_PAGE);
+    const int  inner = groups()[GRP_PAGE].inner_focus;
+    const int  textw = W - 6;
 
-    auto line = [&](int row, const std::string& s, int color, int style = 0) {
-        std::string t = s;
+    auto line = [&](int row, const std::string& t_in, int color, int style = 0) {
+        std::string t = t_in;
         if ((int)t.size() > textw) t = t.substr(0, textw - 3) + "...";
         t.resize(textw, ' ');
         renderer.drawText(sx + 3, sy + row, t, color, style);
     };
 
-    //  What is in use now
-    std::string cur = "In use: ";
-    // "Open Watcom - Open Watcom 2.0 beta" says it twice; the banner alone will do.
-    if (!current_desc_.empty() && current_desc_.rfind(current_name_, 0) == 0) cur += current_desc_;
-    else cur += current_name_ + (current_desc_.empty() ? "" : "  -  " + current_desc_);
-    line(CUR_Y, cur, Renderer::CP_DIALOG, A_BOLD);
-    line(CURP_Y, config_.toolchain.cxx.empty() ? std::string("        (no compiler recorded)")
-                                               : "        " + config_.toolchain.cxx,
-         Renderer::CP_DIALOG);
+    renderer.drawText(sx + 3, sy + CONTENT_Y, "Compiler:", Renderer::CP_DIALOG);
+    combo_.draw(renderer, sx, sy, grp && inner == USE_KIND);
 
-    //  Pick one
-    renderer.drawText(sx + 3, sy + KIND_Y, "Compiler:", Renderer::CP_DIALOG);
-    combo_.draw(renderer, sx, sy, grp_focused && inner == INNER_KIND);
-    // The selection's description, whole, in the rows set aside for it.
     const std::vector<std::string> desc = wrapDescription(selected().description);
-    for (int i = 0; i < desc_rows_; ++i) {
+    for (int i = 0; i < DESC_MAX; ++i) {
         std::string t = i < (int)desc.size() ? desc[i] : std::string();
         t.resize(DESC_W, ' ');
-        renderer.drawText(sx + FIELD_X, sy + DESC_Y + i, t, Renderer::CP_DIALOG, A_DIM);
+        renderer.drawText(sx + FIELD_X, sy + CONTENT_Y + 1 + i, t, Renderer::CP_DIALOG, A_DIM);
     }
 
-    //  Where it is
+    const int path_row = CONTENT_Y + 5;
     if (pathUsable()) {
-        renderer.drawText(sx + 3, sy + pathY(), "Path:", Renderer::CP_DIALOG);
-        path_.draw(renderer, sx + FIELD_X, sy + pathY(), FIELD_W);
-        renderer.drawButton(sx + BROWSE_X, sy + pathY(), " &Browse ",
-                            grp_focused && inner == INNER_BROWSE, customPressed());
+        renderer.drawText(sx + 3, sy + path_row, "Path:", Renderer::CP_DIALOG);
+        path_.draw(renderer, sx + FIELD_X, sy + path_row, FIELD_W);
+        renderer.drawButton(sx + BROWSE_X, sy + path_row, " &Browse ",
+                            grp && inner == USE_BROWSE, customPressed());
     } else {
-        line(pathY(), "Located automatically.", Renderer::CP_DIALOG);
+        line(path_row, "Located automatically.", Renderer::CP_DIALOG);
     }
 
-    //  What the pick resolved to: one line - the problem if there is one, else
-    //  what Browse found, else the compiler's banner. Unchanged, it is the
-    //  compiler already named above.
+    const auto& tc = config_.toolchain;
+    if (!tc.include_dirs.empty() || !tc.lib_dirs.empty()) {
+        line(CONTENT_Y + 7, "Include: " + joinDirs(tc.include_dirs), Renderer::CP_DIALOG, A_DIM);
+        line(CONTENT_Y + 8, "Library: " + joinDirs(tc.lib_dirs),     Renderer::CP_DIALOG, A_DIM);
+    }
+
     std::string note;
     int color = Renderer::CP_DIALOG;
     if (!error_.empty())        { note = error_;   color = Renderer::CP_COMPILE_ERROR; }
     else if (!warning_.empty()) { note = warning_; color = Renderer::CP_COMPILE_ERROR; }
     else if (!info_.empty())    { note = info_; }
     else if (changed_ && pending_.ok() && !pending_.notes.empty()) note = pending_.notes.front();
-    line(noteY(), note, color);
+    line(CONTENT_Y + 10, note, color);
 }
 
-bool CompilerDialog::onPlaceCursor(Renderer& renderer, int sx, int sy)
+HandleResult CompilerDialog::keyUsePage(wint_t ch)
 {
-    if (getFocusedGroup() == GRP_COMPILER &&
-        groups()[GRP_COMPILER].inner_focus == INNER_PATH && pathUsable() && !combo_.dropdown_open) {
-        renderer.showCursor();
-        move(sy + pathY(), path_.cursorX(sx + FIELD_X, FIELD_W));
-        return true;
-    }
-    renderer.hideCursor();
-    return true;
-}
+    auto& g = groups()[GRP_PAGE];
 
-HandleResult CompilerDialog::onKey(wint_t ch)
-{
-    if (getFocusedGroup() != GRP_COMPILER) return HandleResult::CONTINUE;
-    auto& g = groups()[GRP_COMPILER];
-
-    // The compiler combo: Up/Down pick a compiler, Ctrl+Space opens the list
-    // (the shared ComboBox behaviour; DialogBase feeds it while it is open).
-    if (g.inner_focus == INNER_KIND) {
+    if (g.inner_focus == USE_KIND) {
         if (combo_.handleKey(ch) && combo_.selected_idx != sel_) select(combo_.selected_idx);
         return HandleResult::CONTINUE;
     }
-
-    // Up/Down walk the other controls: path field, Browse.
     if (ch == KEY_UP || ch == KEY_DOWN) {
-        const int last = pathUsable() ? INNER_BROWSE : INNER_KIND;
+        const int last = pathUsable() ? USE_BROWSE : USE_KIND;
         if (ch == KEY_DOWN && g.inner_focus < last) ++g.inner_focus;
-        if (ch == KEY_UP   && g.inner_focus > INNER_PATH) --g.inner_focus;
+        if (ch == KEY_UP   && g.inner_focus > USE_KIND) --g.inner_focus;
         return HandleResult::CONTINUE;
     }
-
-    if (g.inner_focus == INNER_BROWSE) {
+    if (g.inner_focus == USE_BROWSE) {
         if (ch == ' ' || ch == KEY_ENTER || ch == 10 || ch == 13) pressBrowse();
         return HandleResult::CONTINUE;
     }
-
-    if (g.inner_focus == INNER_PATH && pathUsable()) {
+    if (g.inner_focus == USE_PATH && pathUsable()) {
         if (ch == KEY_ENTER || ch == 10 || ch == 13) { activateButtonByIndex(0); return HandleResult::CONTINUE; }
         if (path_.key(ch)) { dirty_ = changed_ = true; info_.clear(); }
     }
     return HandleResult::CONTINUE;
 }
 
-//  Tab order: compiler, path field, Browse, Ok, New, Cancel. The path field
-//  and Browse are skipped for a compiler that locates itself.
-bool CompilerDialog::onTab(bool forward)
+// ---------------------------------------------------------------------------
+//  Page 2: introduce a compiler gedi has no definition for
+// ---------------------------------------------------------------------------
+
+void CompilerDialog::suggestNew()
 {
-    if (combo_.dropdown_open) combo_.close();
+    if (new_exe_.text.empty()) return;
+    std::error_code ec;
+    if (!fs::is_regular_file(new_exe_.text, ec)) return;
 
-    std::vector<std::pair<int, int>> stops;     // {group (groupCount() = buttons), inner}
-    stops.push_back({ GRP_COMPILER, INNER_KIND });
-    if (pathUsable()) {
-        stops.push_back({ GRP_COMPILER, INNER_PATH });
-        stops.push_back({ GRP_COMPILER, INNER_BROWSE });
+    if (!new_name_edited_) {
+        std::string stem = fs::path(new_exe_.text).stem().string();
+        if (!stem.empty()) new_name_.set(stem);
     }
-    for (int b = 0; b < BTN_COUNT; ++b) stops.push_back({ groupCount(), b });
+    const std::string banner = toolchain::versionOf(new_exe_.text);
+    new_note_ = banner.empty() ? "The executable did not report a version."
+                               : banner;
+    // Base it on whatever the banner looks like, when it says something.
+    std::string low = banner;
+    std::transform(low.begin(), low.end(), low.begin(), ::tolower);
+    const char* want = nullptr;
+    if      (low.find("clang") != std::string::npos)    want = "clang";
+    else if (low.find("gcc")   != std::string::npos ||
+             low.find("g++")   != std::string::npos)    want = "gnu";
+    else if (low.find("microsoft") != std::string::npos) want = "msvc";
+    else if (low.find("watcom") != std::string::npos)   want = "watcom";
+    if (want) {
+        for (int i = 0; i < (int)bases_.size(); ++i)
+            if (bases_[i].id == want) { new_base_ = new_base_cursor_ = i; break; }
+    }
+}
 
-    const std::pair<int, int> cur = inButtonRow()
-        ? std::make_pair(groupCount(), getBtnInnerFocus())
-        : std::make_pair(GRP_COMPILER, groups()[GRP_COMPILER].inner_focus);
+void CompilerDialog::browseNew()
+{
+    std::vector<FilterEntry> filters = {
+#ifdef _WIN32
+        { "Programs (*.exe)", "*.exe" },
+#endif
+        { "All files (*)", "*" },
+    };
+    const std::string picked = pickExecutable(renderer_, "Locate the compiler", filters,
+                                              startDirFor(new_exe_.text));
+    if (picked.empty()) return;
+    new_exe_.set(picked);
+    suggestNew();
+}
 
-    int idx = 0;
-    for (int i = 0; i < (int)stops.size(); ++i)
-        if (stops[i] == cur) { idx = i; break; }
-    const int n = (int)stops.size();
-    idx = forward ? (idx + 1) % n : (idx + n - 1) % n;
-
-    setGroupFocus(stops[idx].first);
-    if (stops[idx].first == groupCount()) setGroupBtnFocus(stops[idx].second);
-    else groups()[GRP_COMPILER].inner_focus = stops[idx].second;
+bool CompilerDialog::createNew()
+{
+    std::error_code ec;
+    if (new_exe_.text.empty() || !fs::is_regular_file(new_exe_.text, ec)) {
+        MessageDialog::show(renderer_, "Give the compiler's executable - Browse can find it.");
+        return false;
+    }
+    if (bases_.empty()) {
+        MessageDialog::show(renderer_, "No compiler kind is available to base this on.");
+        return false;
+    }
+    std::string err;
+    const std::string id = compilers::Registry::instance().addUser(
+        new_name_.text, bases_[new_base_].id, new_exe_.text, new_cross_, err);
+    if (id.empty()) {
+        MessageDialog::show(renderer_, err);
+        return false;
+    }
+    // It exists now: show it on the first page, ready to be made current.
+    paths_[id]      = new_exe_.text;
+    list_paths_[id] = new_exe_.text;
+    refreshDefinitions(id);
+    for (int i = 0; i < (int)defs_.size(); ++i) if (defs_[i]->id == id) list_cursor_ = i;
+    dirty_ = changed_ = true;
+    info_  = "Introduced " + selected().name + ". Its definition: " +
+             selected().source.string();
+    groups()[GRP_TABS].tabcontrols[0].active_tab = PAGE_USE;
+    onTabPageChanged(PAGE_USE);
+    new_note_.clear();
     return true;
 }
 
-bool CompilerDialog::onAltKey(char lower)
+void CompilerDialog::drawNewPage(Renderer& renderer, int sx, int sy)
 {
-    if (lower == 'b' && pathUsable()) { pressBrowse(); return true; }
-    return false;
+    const bool grp   = (getFocusedGroup() == GRP_PAGE);
+    const int  inner = groups()[GRP_PAGE].inner_focus;
+    const int  y0    = CONTENT_Y;
+
+    renderer.drawText(sx + 3, sy + y0, "Name:", Renderer::CP_DIALOG);
+    new_name_.draw(renderer, sx + FIELD_X, sy + y0, W - FIELD_X - 4);
+
+    renderer.drawText(sx + 3, sy + y0 + 2, "Executable:", Renderer::CP_DIALOG);
+    new_exe_.draw(renderer, sx + FIELD_X, sy + y0 + 2, FIELD_W);
+    renderer.drawButton(sx + BROWSE_X, sy + y0 + 2, " &Browse ",
+                        grp && inner == NEW_BROWSE, customPressed());
+
+    renderer.drawText(sx + 3, sy + y0 + 4, "Based on:", Renderer::CP_DIALOG);
+    for (int i = 0; i < (int)bases_.size(); ++i) {
+        const bool cur = grp && inner == NEW_BASE && i == new_base_cursor_;
+        renderer.drawText(sx + FIELD_X, sy + y0 + 4 + i,
+                          i == new_base_ ? "(\u2022)" : "( )",
+                          cur ? Renderer::CP_MENU_SELECTED : Renderer::CP_DIALOG);
+        renderer.drawText(sx + FIELD_X + 4, sy + y0 + 4 + i, bases_[i].label,
+                          Renderer::CP_DIALOG);
+    }
+
+    const int cross_y = y0 + 4 + (int)bases_.size() + 1;
+    renderer.drawText(sx + 3, sy + cross_y, new_cross_ ? "[X]" : "[ ]",
+                      grp && inner == NEW_CROSS ? Renderer::CP_MENU_SELECTED
+                                                : Renderer::CP_DIALOG);
+    renderer.drawStyledText(sx + 7, sy + cross_y, "C&ross compiler (its programs do not run here)",
+                            Renderer::CP_DIALOG);
+
+    renderer.drawButton(sx + 3, sy + cross_y + 1, " C&reate ",
+                        grp && inner == NEW_CREATE, customPressed());
+
+    std::string note = new_note_;
+    if ((int)note.size() > W - 6) note = note.substr(0, W - 9) + "...";
+    note.resize(W - 6, ' ');
+    renderer.drawText(sx + 3, sy + CONTENT_Y + CONTENT_H - 1, note, Renderer::CP_DIALOG, A_DIM);
 }
 
-bool CompilerDialog::onMouseClick(const MEVENT& ev, int startx, int starty)
+HandleResult CompilerDialog::keyNewPage(wint_t ch)
 {
-    // The combo first: its open dropdown floats over the rows below.
-    if (combo_.handleMouse(startx, starty, ev.x, ev.y)) {
-        setGroupFocus(GRP_COMPILER);
-        groups()[GRP_COMPILER].inner_focus = INNER_KIND;
-        if (combo_.selected_idx != sel_) select(combo_.selected_idx);
-        return true;
-    }
-    if (!pathUsable() || ev.y != starty + pathY()) return false;
+    auto& g = groups()[GRP_PAGE];
 
-    if (ev.x >= startx + FIELD_X && ev.x < startx + FIELD_X + FIELD_W) {
-        setGroupFocus(GRP_COMPILER);
-        groups()[GRP_COMPILER].inner_focus = INNER_PATH;
-        path_.cursor = std::min((int)path_.text.size(), path_.scroll + (ev.x - startx - FIELD_X));
-        return true;
+    if (ch == KEY_UP || ch == KEY_DOWN) {
+        // Inside the base list Up/Down pick a kind; elsewhere they walk the page.
+        if (g.inner_focus == NEW_BASE && !bases_.empty()) {
+            if (ch == KEY_UP && new_base_cursor_ > 0) { --new_base_cursor_; new_base_ = new_base_cursor_; return HandleResult::CONTINUE; }
+            if (ch == KEY_DOWN && new_base_cursor_ < (int)bases_.size() - 1) { ++new_base_cursor_; new_base_ = new_base_cursor_; return HandleResult::CONTINUE; }
+        }
+        if (ch == KEY_DOWN && g.inner_focus < NEW_CREATE) ++g.inner_focus;
+        if (ch == KEY_UP   && g.inner_focus > NEW_NAME)   --g.inner_focus;
+        return HandleResult::CONTINUE;
     }
-    if (ev.x >= startx + BROWSE_X && ev.x < startx + BROWSE_X + BROWSE_W) {
-        pressBrowse();
-        return true;
+
+    const bool activate = (ch == ' ' || ch == KEY_ENTER || ch == 10 || ch == 13);
+    switch (g.inner_focus) {
+    case NEW_NAME:
+        if (ch > 31 && ch < KEY_MIN) new_name_edited_ = true;
+        if (new_name_.key(ch)) new_name_edited_ = true;
+        return HandleResult::CONTINUE;
+    case NEW_EXE:
+        if (activate) { suggestNew(); return HandleResult::CONTINUE; }
+        if (new_exe_.key(ch)) new_note_.clear();
+        return HandleResult::CONTINUE;
+    case NEW_BROWSE:
+        if (activate) {
+            setGroupFocus(GRP_PAGE);
+            groups()[GRP_PAGE].inner_focus = NEW_BROWSE;
+            armCustomPress([this]() { browseNew(); return HandleResult::CONTINUE; });
+        }
+        return HandleResult::CONTINUE;
+    case NEW_CROSS:
+        if (activate) new_cross_ = !new_cross_;
+        return HandleResult::CONTINUE;
+    case NEW_CREATE:
+        if (activate) {
+            setGroupFocus(GRP_PAGE);
+            groups()[GRP_PAGE].inner_focus = NEW_CREATE;
+            armCustomPress([this]() { createNew(); return HandleResult::CONTINUE; });
+        }
+        return HandleResult::CONTINUE;
+    default:
+        return HandleResult::CONTINUE;
     }
-    return false;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-//  NewCompilerDialog
-// ─────────────────────────────────────────────────────────────────────────────
+// ---------------------------------------------------------------------------
+//  Page 3: every compiler gedi knows, and how each one is set up
+// ---------------------------------------------------------------------------
 
-std::vector<NewCompilerDialog::Base> NewCompilerDialog::availableBases()
+void CompilerDialog::syncListSelection()
 {
-    static const std::pair<const char*, const char*> kBases[] = {
-        { "gcc",     "GCC-compatible: GCC's options, -o, -std=" },
-        { "clang",   "Clang-compatible: GCC's options, Clang's set-up" },
-        { "msvc",    "MSVC-compatible: cl.exe's options" },
-        { "watcom",  "Open Watcom-compatible: owcc's options" },
-        { "generic", "Generic: no options of its own, just -o" },
+    if (list_cursor_ < 0 || list_cursor_ >= (int)defs_.size()) return;
+    const std::string& id = defs_[list_cursor_]->id;
+
+    auto pit = list_paths_.find(id);
+    if (pit == list_paths_.end()) {
+        const std::string found = toolchain::findOnPath(setupKind(defs_[list_cursor_]->setup));
+        list_paths_[id] = found;
+    }
+    list_path_.set(list_paths_[id]);
+
+    const Dirs& d = list_dirs_[id];
+    list_inc_.set(d.include);
+    list_lib_.set(d.lib);
+}
+
+void CompilerDialog::locateInList()
+{
+    if (list_cursor_ < 0 || list_cursor_ >= (int)defs_.size()) return;
+    const compilers::Definition& d = *defs_[list_cursor_];
+    std::vector<FilterEntry> filters = {
+        { d.name + " executables", browsePatternFor(d) },
+#ifdef _WIN32
+        { "Programs (*.exe)", "*.exe" },
+#endif
+        { "All files (*)", "*" },
     };
-    std::vector<Base> out;
-    for (const auto& [id, label] : kBases)
-        if (compilers::Registry::instance().find(id)) out.push_back({ id, label });
-    return out;
+    const std::string picked = pickExecutable(renderer_, "Locate " + d.name, filters,
+                                              startDirFor(list_path_.text));
+    if (picked.empty()) return;
+    list_path_.set(picked);
+    list_paths_[d.id] = picked;
+    list_note_ = "Located. Test checks that it runs.";
+    list_note_color_ = 0;
 }
 
-NewCompilerDialog::NewCompilerDialog(Renderer& renderer, const std::string& exe)
-    : DialogBase("New Compiler", W, height((int)availableBases().size()))
-    , renderer_(renderer)
-    , bases_   (availableBases())
+void CompilerDialog::testInList()
 {
-    exe_.set(exe);
-    suggest();
+    if (list_cursor_ < 0 || list_cursor_ >= (int)defs_.size()) return;
+    const compilers::Definition& d = *defs_[list_cursor_];
+    const toolchain::Kind k = setupKind(d.setup);
+
+    std::string err;
+    toolchain::Setup s;
+    if (k == toolchain::Kind::Msvc)      s = toolchain::detectMsvc(err);
+    else if (list_path_.text.empty())    { list_note_ = "Give its path first - Locate can find it."; list_note_color_ = 1; return; }
+    else if (k == toolchain::Kind::None) s = toolchain::fromPathPlain(list_path_.text, err);
+    else                                 s = toolchain::fromPath(k, list_path_.text, err);
+
+    if (!s.ok()) {
+        list_note_ = err.empty() ? "It did not work." : err;
+        list_note_color_ = 1;
+        return;
+    }
+    list_paths_[d.id] = s.cxx;
+    const std::string banner = toolchain::versionOf(s.cxx);
+    list_note_ = banner.empty() ? "It runs, but reported no version." : banner;
+    list_note_color_ = 0;
 }
 
-std::string NewCompilerDialog::show(Renderer& renderer, std::string& exe)
+bool CompilerDialog::useFromList()
 {
-    NewCompilerDialog dlg(renderer, exe);
-    DialogResult res = dlg.run(renderer);
-    if (!res.accepted()) return "";
-    exe = dlg.exe_.text;
-    return dlg.created_;
+    if (list_cursor_ < 0 || list_cursor_ >= (int)defs_.size()) return false;
+    const std::string id = defs_[list_cursor_]->id;
+
+    // Remember what was typed for it, then go through the same path the first
+    // page uses, so there is exactly one way a compiler becomes the current one.
+    list_dirs_[id]  = Dirs{ list_inc_.text, list_lib_.text };
+    list_paths_[id] = list_path_.text;
+    paths_[id]      = list_path_.text;
+    refreshDefinitions(id);
+    dirty_ = true; changed_ = true;
+    probe();
+    dirty_ = false;
+    if (!pending_.ok()) {
+        list_note_ = error_.empty() ? "That compiler could not be set up." : error_;
+        list_note_color_ = 1;
+        return false;
+    }
+    if (!apply()) return false;
+    list_note_ = selected().name + " is now the compiler builds use.";
+    list_note_color_ = 0;
+    return true;
 }
 
-// Guess what the executable is like from its name, and for a GCC-style
-// driver whether it builds for this computer.
-void NewCompilerDialog::suggest()
+void CompilerDialog::drawListPage(Renderer& renderer, int sx, int sy)
 {
-    const std::string exe = exe_.text;
-    std::error_code ec;
-    if (exe.empty() || !fs::is_regular_file(exe, ec)) return;   // not (yet) a file to look at
-    std::string stem = fs::path(exe).stem().string();
-    if (!name_edited_) name_.set(stem);
-    std::transform(stem.begin(), stem.end(), stem.begin(),
-                   [](unsigned char c) { return (char)std::tolower(c); });
+    const bool grp   = (getFocusedGroup() == GRP_PAGE);
+    const int  inner = groups()[GRP_PAGE].inner_focus;
+    const int  y0    = CONTENT_Y;
 
-    std::string base = "generic";
-    if (stem.find("clang") != std::string::npos)                                  base = "clang";
-    else if (stem.find("g++") != std::string::npos || stem.find("gcc") != std::string::npos ||
-             stem.find("c++") != std::string::npos)                               base = "gcc";
-    else if (stem == "cl")                                                        base = "msvc";
-    else if (stem == "owcc" || stem.rfind("wcl", 0) == 0 || stem.rfind("wpp", 0) == 0) base = "watcom";
-    for (int i = 0; i < (int)bases_.size(); ++i)
-        if (bases_[i].id == base) base_ = i;
+    renderer.drawText(sx + LIST_X, sy + y0, "Compilers:", Renderer::CP_DIALOG);
 
-    cross_ = false;
-    if (base == "gcc" || base == "clang") {
-        std::string triple = toolchain::runOutput(exe, "-dumpmachine");
-        triple.erase(triple.find_last_not_of(" \t\r\n") + 1);
-        cross_ = !compilers::targetIsHost(triple);
+    // The list, with the compiler in use marked.
+    const int total = (int)defs_.size();
+    if (list_cursor_ < list_top_) list_top_ = list_cursor_;
+    if (list_cursor_ >= list_top_ + LIST_ROWS) list_top_ = list_cursor_ - LIST_ROWS + 1;
+    list_top_ = std::max(0, std::min(list_top_, std::max(0, total - LIST_ROWS)));
+
+    list_bar_.layout(sx + LIST_X + LIST_W - 1, sy + y0 + 1, LIST_ROWS, true,
+                     total, LIST_ROWS, list_top_);
+    const bool bar_shown = list_bar_.needed();
+    const int  name_w    = LIST_W - 1 - (bar_shown ? 1 : 0);
+
+    for (int i = 0; i < LIST_ROWS; ++i) {
+        const int idx = list_top_ + i;
+        const int row = sy + y0 + 1 + i;
+        const bool cur = grp && inner == LST_LIST && idx == list_cursor_;
+        const int color = cur ? Renderer::CP_LIST_SELECTED : Renderer::CP_LIST_BOX;
+        renderer.drawText(sx + LIST_X, row, std::string(name_w, ' '), color);
+        if (idx >= total) continue;
+        std::string name = defs_[idx]->name;
+        const bool in_use = defs_[idx]->id == config_.toolchain.compiler;
+        const std::string mark = in_use ? " *" : "";
+        if ((int)name.size() > name_w - 1 - (int)mark.size())
+            name = name.substr(0, name_w - 2 - (int)mark.size()) + ".";
+        renderer.drawText(sx + LIST_X, row, " " + name + mark, color);
+    }
+    if (bar_shown) list_bar_.draw(renderer, Renderer::CP_DIALOG_TITLE);
+
+    // The highlighted compiler's own set-up.
+    const int fx = sx + RIGHT_X;
+    renderer.drawText(fx, sy + y0, "Path:", Renderer::CP_DIALOG);
+    list_path_.draw(renderer, fx, sy + y0 + 1, RIGHT_W);
+    renderer.drawText(fx, sy + y0 + 2, "Include directories (; separated):", Renderer::CP_DIALOG);
+    list_inc_.draw(renderer, fx, sy + y0 + 3, RIGHT_W);
+    renderer.drawText(fx, sy + y0 + 4, "Library directories (; separated):", Renderer::CP_DIALOG);
+    list_lib_.draw(renderer, fx, sy + y0 + 5, RIGHT_W);
+
+    renderer.drawButton(fx,      sy + y0 + 7, " &Locate ", grp && inner == LST_LOCATE, customPressed());
+    renderer.drawButton(fx + 11, sy + y0 + 7, " &Test ",   grp && inner == LST_TEST,   customPressed());
+    renderer.drawButton(fx + 20, sy + y0 + 7, " &Use ",    grp && inner == LST_USE,    customPressed());
+
+    std::string note = list_note_;
+    if ((int)note.size() > W - 6) note = note.substr(0, W - 9) + "...";
+    note.resize(W - 6, ' ');
+    renderer.drawText(sx + 3, sy + CONTENT_Y + CONTENT_H - 1, note,
+                      list_note_color_ ? Renderer::CP_COMPILE_ERROR : Renderer::CP_DIALOG);
+}
+
+HandleResult CompilerDialog::keyListPage(wint_t ch)
+{
+    auto& g = groups()[GRP_PAGE];
+    const bool activate = (ch == ' ' || ch == KEY_ENTER || ch == 10 || ch == 13);
+
+    if (g.inner_focus == LST_LIST) {
+        if (ch == KEY_UP && list_cursor_ > 0)                    { --list_cursor_; syncListSelection(); return HandleResult::CONTINUE; }
+        if (ch == KEY_DOWN && list_cursor_ < (int)defs_.size()-1) { ++list_cursor_; syncListSelection(); return HandleResult::CONTINUE; }
+        if (ch == KEY_PPAGE) { list_cursor_ = std::max(0, list_cursor_ - LIST_ROWS); syncListSelection(); return HandleResult::CONTINUE; }
+        if (ch == KEY_NPAGE) { list_cursor_ = std::min((int)defs_.size()-1, list_cursor_ + LIST_ROWS); syncListSelection(); return HandleResult::CONTINUE; }
+        if (activate) { setGroupFocus(GRP_PAGE); g.inner_focus = LST_USE; armCustomPress([this]() { useFromList(); return HandleResult::CONTINUE; }); }
+        return HandleResult::CONTINUE;
+    }
+
+    if (ch == KEY_UP || ch == KEY_DOWN) {
+        if (ch == KEY_DOWN && g.inner_focus < LST_USE) ++g.inner_focus;
+        if (ch == KEY_UP   && g.inner_focus > LST_LIST) --g.inner_focus;
+        return HandleResult::CONTINUE;
+    }
+
+    switch (g.inner_focus) {
+    case LST_PATH:
+        if (list_path_.key(ch) && list_cursor_ < (int)defs_.size())
+            list_paths_[defs_[list_cursor_]->id] = list_path_.text;
+        return HandleResult::CONTINUE;
+    case LST_INC:
+        if (list_inc_.key(ch) && list_cursor_ < (int)defs_.size())
+            list_dirs_[defs_[list_cursor_]->id].include = list_inc_.text;
+        return HandleResult::CONTINUE;
+    case LST_LIB:
+        if (list_lib_.key(ch) && list_cursor_ < (int)defs_.size())
+            list_dirs_[defs_[list_cursor_]->id].lib = list_lib_.text;
+        return HandleResult::CONTINUE;
+    case LST_LOCATE:
+        if (activate) armCustomPress([this]() { locateInList(); return HandleResult::CONTINUE; });
+        return HandleResult::CONTINUE;
+    case LST_TEST:
+        if (activate) armCustomPress([this]() { testInList(); return HandleResult::CONTINUE; });
+        return HandleResult::CONTINUE;
+    case LST_USE:
+        if (activate) armCustomPress([this]() { useFromList(); return HandleResult::CONTINUE; });
+        return HandleResult::CONTINUE;
+    default:
+        return HandleResult::CONTINUE;
     }
 }
 
-void NewCompilerDialog::onInit()
+// ---------------------------------------------------------------------------
+//  The dialog itself
+// ---------------------------------------------------------------------------
+
+void CompilerDialog::onInit()
 {
-    {
+    {   // the tab bar
+        FocusGroup g;
+        g.title = ""; g.hotkey = '\0';
+        g.box_w = 0; g.box_h = 0; g.box_x = 0; g.box_y = 0;
+        g.tabcontrols.push_back(TabControl({ "In &Use", "&New Compiler", "&Available" },
+                                           2, TAB_Y, INNER_W));
+        addGroup(std::move(g));
+    }
+    {   // the page, drawn by hand
         FocusGroup g;
         g.title = ""; g.hotkey = '\0';
         g.box_w = 0; g.box_h = 0; g.box_x = 0; g.box_y = 0;
@@ -600,24 +792,23 @@ void NewCompilerDialog::onInit()
         addGroup(std::move(g));
     }
 
+    current_desc_ = toolchain::versionOf(config_.toolchain.cxx);
+    syncListSelection();
+
     addButtons(ButtonRow{
         .buttons = {
             Button{
-                .label = " C&reate ",
-                .x = W/2 - 12, .y = btnY(),
+                .label = " &Ok ",
+                .x = W/2 - 11, .y = BTN_Y,
                 .on_activate = [this]() -> HandleResult {
-                    std::error_code ec;
-                    if (exe_.text.empty() || !fs::is_regular_file(exe_.text, ec)) {
-                        MessageDialog::show(renderer_, "Give the compiler's executable - "
-                                                       "Browse can find it.");
-                        return HandleResult::CONTINUE;
-                    }
-                    std::string err;
-                    created_ = compilers::Registry::instance().addUser(
-                        name_.text, bases_[base_].id, exe_.text, cross_, err);
-                    if (created_.empty()) {
-                        MessageDialog::show(renderer_, err);
-                        return HandleResult::CONTINUE;
+                    if (changed_) {
+                        if (dirty_) { probe(); dirty_ = false; }
+                        if (!pending_.ok()) {
+                            MessageDialog::show(renderer_,
+                                error_.empty() ? std::string("No compiler was selected.") : error_);
+                            return HandleResult::CONTINUE;
+                        }
+                        if (!apply()) return HandleResult::CONTINUE;
                     }
                     result().accept();
                     return HandleResult::CLOSE;
@@ -625,7 +816,7 @@ void NewCompilerDialog::onInit()
             },
             Button{
                 .label = " &Cancel ",
-                .x = W/2 + 2, .y = btnY(),
+                .x = W/2 + 2, .y = BTN_Y,
                 .on_activate = [this]() -> HandleResult {
                     result().cancel();
                     return HandleResult::CLOSE;
@@ -634,120 +825,122 @@ void NewCompilerDialog::onInit()
         }
     });
 
-    setGroupFocus(0);
-    groups()[0].inner_focus = exe_.text.empty() ? INNER_EXE : INNER_NAME;
+    setGroupFocus(GRP_PAGE);
+    groups()[GRP_PAGE].inner_focus = USE_KIND;
 }
 
-void NewCompilerDialog::browse()
+void CompilerDialog::onTabPageChanged(int active)
 {
-    const std::vector<FilterEntry> filters = {
-#ifdef _WIN32
-        { "Programs (*.exe)", "*.exe" },
-#endif
-        { "All files (*)", "*" },
+    auto& g = groups()[GRP_PAGE];
+    g.inner_focus = 0;
+    if (active == PAGE_NEW && new_exe_.text.empty() && !path_.text.empty()) {
+        new_exe_.set(path_.text);       // start from whatever the first page has
+        suggestNew();
+    }
+    if (active == PAGE_LIST) syncListSelection();
+}
+
+void CompilerDialog::onDraw(Renderer& renderer, int sx, int sy)
+{
+    const int textw = W - 6;
+    auto line = [&](int row, const std::string& t_in, int color, int style = 0) {
+        std::string t = t_in;
+        if ((int)t.size() > textw) t = t.substr(0, textw - 3) + "...";
+        t.resize(textw, ' ');
+        renderer.drawText(sx + 3, sy + row, t, color, style);
     };
-    const std::string picked = pickExecutable(renderer_, "Locate the compiler", filters,
-                                              startDirFor(exe_.text));
-    if (picked.empty()) return;
-    exe_.set(picked);
-    suggest();
-}
 
-void NewCompilerDialog::pressBrowse()
-{
-    setGroupFocus(0);
-    groups()[0].inner_focus = INNER_BROWSE;
-    armCustomPress([this]() { browse(); return HandleResult::CONTINUE; });
-}
+    //  What is in use now - shown on every page.
+    std::string cur = "In use: ";
+    if (!current_desc_.empty() && current_desc_.rfind(current_name_, 0) == 0) cur += current_desc_;
+    else cur += current_name_ + (current_desc_.empty() ? "" : "  -  " + current_desc_);
+    line(CUR_Y, cur, Renderer::CP_DIALOG, A_BOLD);
+    line(CURP_Y, config_.toolchain.cxx.empty() ? std::string("        (no compiler recorded)")
+                                               : "        " + config_.toolchain.cxx,
+         Renderer::CP_DIALOG);
 
-void NewCompilerDialog::onDraw(Renderer& renderer, int sx, int sy)
-{
-    const bool focused = (getFocusedGroup() == 0);
-    const int  inner   = groups()[0].inner_focus;
+    // Blank the page area, so switching pages leaves nothing behind.
+    for (int i = 0; i < CONTENT_H; ++i)
+        line(CONTENT_Y + i, "", Renderer::CP_DIALOG);
 
-    renderer.drawText(sx + 3, sy + NAME_Y, "Name:", Renderer::CP_DIALOG);
-    name_.draw(renderer, sx + FIELD_X, sy + NAME_Y, NAME_W);
-
-    renderer.drawText(sx + 3, sy + EXE_Y, "Executable:", Renderer::CP_DIALOG);
-    exe_.draw(renderer, sx + FIELD_X, sy + EXE_Y, EXE_W);
-    renderer.drawButton(sx + BROWSE_X, sy + EXE_Y, " &Browse ",
-                        focused && inner == INNER_BROWSE, customPressed());
-
-    renderer.drawText(sx + 3, sy + BASE_Y, "Based on:", Renderer::CP_DIALOG);
-    for (int i = 0; i < (int)bases_.size(); ++i) {
-        const bool cur = focused && inner == INNER_BASE && i == base_;
-        renderer.drawText(sx + FIELD_X, sy + BASE_Y + i, i == base_ ? "(\xe2\x80\xa2)" : "( )",
-                          cur ? Renderer::CP_MENU_SELECTED : Renderer::CP_DIALOG);
-        renderer.drawText(sx + FIELD_X + 4, sy + BASE_Y + i, bases_[i].label, Renderer::CP_DIALOG);
+    switch (page()) {
+    case PAGE_NEW:  drawNewPage(renderer, sx, sy);  break;
+    case PAGE_LIST: drawListPage(renderer, sx, sy); break;
+    default:        drawUsePage(renderer, sx, sy);  break;
     }
-
-    const bool cross_focused = focused && inner == INNER_CROSS;
-    renderer.drawText(sx + FIELD_X, sy + crossY(), cross_ ? "[X]" : "[ ]",
-                      cross_focused ? Renderer::CP_MENU_SELECTED : Renderer::CP_DIALOG);
-    renderer.drawText(sx + FIELD_X + 4, sy + crossY(),
-                      "Cross compiler (its programs run elsewhere)", Renderer::CP_DIALOG);
 }
 
-bool NewCompilerDialog::onPlaceCursor(Renderer& renderer, int sx, int sy)
+bool CompilerDialog::onPlaceCursor(Renderer& renderer, int sx, int sy)
 {
-    const int inner = groups()[0].inner_focus;
-    if (getFocusedGroup() == 0 && inner == INNER_NAME) {
-        renderer.showCursor();
-        move(sy + NAME_Y, name_.cursorX(sx + FIELD_X, NAME_W));
-        return true;
-    }
-    if (getFocusedGroup() == 0 && inner == INNER_EXE) {
-        renderer.showCursor();
-        move(sy + EXE_Y, exe_.cursorX(sx + FIELD_X, EXE_W));
-        return true;
+    if (getFocusedGroup() == GRP_PAGE && !combo_.dropdown_open) {
+        const int inner = groups()[GRP_PAGE].inner_focus;
+        if (page() == PAGE_USE && inner == USE_PATH && pathUsable()) {
+            renderer.showCursor();
+            move(sy + CONTENT_Y + 5, path_.cursorX(sx + FIELD_X, FIELD_W));
+            return true;
+        }
+        if (page() == PAGE_NEW && inner == NEW_NAME) {
+            renderer.showCursor();
+            move(sy + CONTENT_Y, new_name_.cursorX(sx + FIELD_X, W - FIELD_X - 4));
+            return true;
+        }
+        if (page() == PAGE_NEW && inner == NEW_EXE) {
+            renderer.showCursor();
+            move(sy + CONTENT_Y + 2, new_exe_.cursorX(sx + FIELD_X, FIELD_W));
+            return true;
+        }
+        if (page() == PAGE_LIST && (inner == LST_PATH || inner == LST_INC || inner == LST_LIB)) {
+            LineField& f = inner == LST_PATH ? list_path_
+                         : inner == LST_INC  ? list_inc_ : list_lib_;
+            const int row = inner == LST_PATH ? 1 : inner == LST_INC ? 3 : 5;
+            renderer.showCursor();
+            move(sy + CONTENT_Y + row, f.cursorX(sx + RIGHT_X, RIGHT_W));
+            return true;
+        }
     }
     renderer.hideCursor();
     return true;
 }
 
-HandleResult NewCompilerDialog::onKey(wint_t ch)
+HandleResult CompilerDialog::onKey(wint_t ch)
 {
-    if (getFocusedGroup() != 0) return HandleResult::CONTINUE;
-    auto& g = groups()[0];
-
-    if (ch == KEY_UP || ch == KEY_DOWN) {
-        if (g.inner_focus == INNER_BASE) {
-            if (ch == KEY_DOWN && base_ + 1 < (int)bases_.size()) { ++base_; return HandleResult::CONTINUE; }
-            if (ch == KEY_UP && base_ > 0)                        { --base_; return HandleResult::CONTINUE; }
-        }
-        if (ch == KEY_DOWN && g.inner_focus < INNER_CROSS) ++g.inner_focus;
-        if (ch == KEY_UP   && g.inner_focus > INNER_NAME)  --g.inner_focus;
-        return HandleResult::CONTINUE;
+    if (getFocusedGroup() != GRP_PAGE) return HandleResult::CONTINUE;
+    switch (page()) {
+    case PAGE_NEW:  return keyNewPage(ch);
+    case PAGE_LIST: return keyListPage(ch);
+    default:        return keyUsePage(ch);
     }
-
-    switch (g.inner_focus) {
-    case INNER_NAME:
-        if (name_.key(ch)) name_edited_ = true;
-        break;
-    case INNER_EXE:
-        if (exe_.key(ch)) suggest();
-        break;
-    case INNER_BROWSE:
-        if (ch == ' ' || ch == KEY_ENTER || ch == 10 || ch == 13) pressBrowse();
-        break;
-    case INNER_CROSS:
-        if (ch == ' ') cross_ = !cross_;
-        break;
-    default:
-        break;
-    }
-    return HandleResult::CONTINUE;
 }
 
-bool NewCompilerDialog::onTab(bool forward)
+const std::vector<int>& CompilerDialog::pageStops() const
 {
+    static const std::vector<int> use_all   { USE_KIND, USE_PATH, USE_BROWSE };
+    static const std::vector<int> use_msvc  { USE_KIND };
+    static const std::vector<int> new_page  { NEW_NAME, NEW_EXE, NEW_BROWSE, NEW_BASE,
+                                              NEW_CROSS, NEW_CREATE };
+    static const std::vector<int> list_page { LST_LIST, LST_PATH, LST_INC, LST_LIB,
+                                              LST_LOCATE, LST_TEST, LST_USE };
+    switch (page()) {
+    case PAGE_NEW:  return new_page;
+    case PAGE_LIST: return list_page;
+    default:        return pathUsable() ? use_all : use_msvc;
+    }
+}
+
+//  Tab order: the tab bar, the page's controls in order, then the buttons.
+bool CompilerDialog::onTab(bool forward)
+{
+    if (combo_.dropdown_open) combo_.close();
+
     std::vector<std::pair<int, int>> stops;
-    for (int i = INNER_NAME; i <= INNER_CROSS; ++i) stops.push_back({ 0, i });
+    stops.push_back({ GRP_TABS, 0 });
+    for (int inner : pageStops()) stops.push_back({ GRP_PAGE, inner });
     for (int b = 0; b < BTN_COUNT; ++b) stops.push_back({ groupCount(), b });
 
     const std::pair<int, int> cur = inButtonRow()
         ? std::make_pair(groupCount(), getBtnInnerFocus())
-        : std::make_pair(0, groups()[0].inner_focus);
+        : std::make_pair(getFocusedGroup(), groups()[getFocusedGroup()].inner_focus);
+
     int idx = 0;
     for (int i = 0; i < (int)stops.size(); ++i)
         if (stops[i] == cur) { idx = i; break; }
@@ -756,40 +949,99 @@ bool NewCompilerDialog::onTab(bool forward)
 
     setGroupFocus(stops[idx].first);
     if (stops[idx].first == groupCount()) setGroupBtnFocus(stops[idx].second);
-    else groups()[0].inner_focus = stops[idx].second;
+    else groups()[stops[idx].first].inner_focus = stops[idx].second;
     return true;
 }
 
-bool NewCompilerDialog::onAltKey(char lower)
+bool CompilerDialog::onAltKey(char lower)
 {
-    if (lower == 'b') { pressBrowse(); return true; }
+    // The page accelerators (Alt+U / Alt+N / Alt+A) are the tab control's own
+    // and DialogBase has already tried them by the time this runs.
+    if (page() == PAGE_USE && lower == 'b' && pathUsable()) { pressBrowse(); return true; }
+    if (page() == PAGE_NEW) {
+        if (lower == 'b') { setGroupFocus(GRP_PAGE); groups()[GRP_PAGE].inner_focus = NEW_BROWSE;
+                            armCustomPress([this]() { browseNew(); return HandleResult::CONTINUE; }); return true; }
+        if (lower == 'r') { setGroupFocus(GRP_PAGE); groups()[GRP_PAGE].inner_focus = NEW_CREATE;
+                            armCustomPress([this]() { createNew(); return HandleResult::CONTINUE; }); return true; }
+        if (lower == 'o') { new_cross_ = !new_cross_; return true; }
+    }
+    if (page() == PAGE_LIST) {
+        if (lower == 'l') { setGroupFocus(GRP_PAGE); groups()[GRP_PAGE].inner_focus = LST_LOCATE;
+                            armCustomPress([this]() { locateInList(); return HandleResult::CONTINUE; }); return true; }
+        if (lower == 't') { setGroupFocus(GRP_PAGE); groups()[GRP_PAGE].inner_focus = LST_TEST;
+                            armCustomPress([this]() { testInList(); return HandleResult::CONTINUE; }); return true; }
+        if (lower == 'u') { setGroupFocus(GRP_PAGE); groups()[GRP_PAGE].inner_focus = LST_USE;
+                            armCustomPress([this]() { useFromList(); return HandleResult::CONTINUE; }); return true; }
+    }
     return false;
 }
 
-bool NewCompilerDialog::onMouseClick(const MEVENT& ev, int startx, int starty)
+bool CompilerDialog::onMouseClick(const MEVENT& ev, int startx, int starty)
 {
-    auto& g = groups()[0];
-    auto in = [&](int y, int x0, int w) {
-        return ev.y == starty + y && ev.x >= startx + x0 && ev.x < startx + x0 + w;
-    };
-    if (in(NAME_Y, FIELD_X, NAME_W)) {
-        setGroupFocus(0); g.inner_focus = INNER_NAME;
-        name_.cursor = std::min((int)name_.text.size(), name_.scroll + (ev.x - startx - FIELD_X));
-        return true;
-    }
-    if (in(EXE_Y, FIELD_X, EXE_W)) {
-        setGroupFocus(0); g.inner_focus = INNER_EXE;
-        exe_.cursor = std::min((int)exe_.text.size(), exe_.scroll + (ev.x - startx - FIELD_X));
-        return true;
-    }
-    if (in(EXE_Y, BROWSE_X, BROWSE_W)) { pressBrowse(); return true; }
-    for (int i = 0; i < (int)bases_.size(); ++i)
-        if (in(BASE_Y + i, FIELD_X, W - FIELD_X - 3)) {
-            setGroupFocus(0); g.inner_focus = INNER_BASE; base_ = i;
+    if (page() == PAGE_USE) {
+        if (combo_.handleMouse(startx, starty, ev.x, ev.y)) {
+            setGroupFocus(GRP_PAGE);
+            groups()[GRP_PAGE].inner_focus = USE_KIND;
+            if (combo_.selected_idx != sel_) select(combo_.selected_idx);
             return true;
         }
-    if (in(crossY(), FIELD_X, W - FIELD_X - 3)) {
-        setGroupFocus(0); g.inner_focus = INNER_CROSS; cross_ = !cross_;
+        const int path_row = starty + CONTENT_Y + 5;
+        if (pathUsable() && ev.y == path_row) {
+            if (ev.x >= startx + FIELD_X && ev.x < startx + FIELD_X + FIELD_W) {
+                setGroupFocus(GRP_PAGE);
+                groups()[GRP_PAGE].inner_focus = USE_PATH;
+                path_.cursor = std::min((int)path_.text.size(), path_.scroll + (ev.x - startx - FIELD_X));
+                return true;
+            }
+            if (ev.x >= startx + BROWSE_X && ev.x < startx + BROWSE_X + BROWSE_W) {
+                pressBrowse();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (page() == PAGE_LIST) {
+        // The list rows.
+        const int first = starty + CONTENT_Y + 1;
+        if (ev.y >= first && ev.y < first + LIST_ROWS &&
+            ev.x >= startx + LIST_X && ev.x < startx + LIST_X + LIST_W) {
+            const int idx = list_top_ + (ev.y - first);
+            if (idx >= 0 && idx < (int)defs_.size()) {
+                setGroupFocus(GRP_PAGE);
+                groups()[GRP_PAGE].inner_focus = LST_LIST;
+                list_cursor_ = idx;
+                syncListSelection();
+            }
+            return true;
+        }
+        // The three buttons.
+        if (ev.y == starty + CONTENT_Y + 7) {
+            const int fx = startx + RIGHT_X;
+            if (ev.x >= fx && ev.x < fx + 9)            { setGroupFocus(GRP_PAGE); groups()[GRP_PAGE].inner_focus = LST_LOCATE; armCustomPress([this]() { locateInList(); return HandleResult::CONTINUE; }); return true; }
+            if (ev.x >= fx + 11 && ev.x < fx + 18)      { setGroupFocus(GRP_PAGE); groups()[GRP_PAGE].inner_focus = LST_TEST;   armCustomPress([this]() { testInList();   return HandleResult::CONTINUE; }); return true; }
+            if (ev.x >= fx + 20 && ev.x < fx + 26)      { setGroupFocus(GRP_PAGE); groups()[GRP_PAGE].inner_focus = LST_USE;    armCustomPress([this]() { useFromList();  return HandleResult::CONTINUE; }); return true; }
+        }
+        // The three fields.
+        for (int i = 0; i < 3; ++i) {
+            const int row = starty + CONTENT_Y + 1 + i * 2;
+            if (ev.y != row) continue;
+            if (ev.x < startx + RIGHT_X || ev.x >= startx + RIGHT_X + RIGHT_W) continue;
+            setGroupFocus(GRP_PAGE);
+            groups()[GRP_PAGE].inner_focus = i == 0 ? LST_PATH : i == 1 ? LST_INC : LST_LIB;
+            LineField& f = i == 0 ? list_path_ : i == 1 ? list_inc_ : list_lib_;
+            f.cursor = std::min((int)f.text.size(), f.scroll + (ev.x - startx - RIGHT_X));
+            return true;
+        }
+        return false;
+    }
+
+    // PAGE_NEW
+    if (ev.y == starty + CONTENT_Y + 2 &&
+        ev.x >= startx + BROWSE_X && ev.x < startx + BROWSE_X + BROWSE_W) {
+        setGroupFocus(GRP_PAGE);
+        groups()[GRP_PAGE].inner_focus = NEW_BROWSE;
+        armCustomPress([this]() { browseNew(); return HandleResult::CONTINUE; });
         return true;
     }
     return false;

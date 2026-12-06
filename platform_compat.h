@@ -122,6 +122,13 @@ int fnmatch(const char* pattern, const char* str, int flags);
 // file descriptor (close with _close) and rewrites tmpl in place, like POSIX.
 int mkstemp(char* tmpl);
 
+// ---- file attributes ---------------------------------------------------------
+// A file's Windows attributes as the letters ATTRIB uses - "R H A" - or an
+// empty string when it has none of them. Windows has no Unix mode bits, and
+// _stat() invents them: S_IRUSR/S_IRGRP/S_IROTH are all _S_IREAD here, so every
+// readable file reports rwxrwxrwx and the string says nothing about the file.
+std::string win_file_attributes(const std::string& path);
+
 // ---- current executable path (replaces readlink("/proc/self/exe", ...)) -----
 // Returns the path length on success, or -1 on failure.
 long win_self_exe_path(char* buf, size_t bufsize);

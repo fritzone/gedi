@@ -12,9 +12,10 @@ struct FileEntry {
     bool        is_directory = false;
     off_t       size         = 0;
     time_t      mod_time     = 0;
-    mode_t      permissions  = 0;
-    std::string owner;
-    std::string group;
+    mode_t      permissions  = 0;   // POSIX only; meaningless on Windows
+    std::string owner;              // POSIX only; empty on Windows
+    std::string group;              // POSIX only; empty on Windows
+    std::string attrs;              // Windows only: "R H A", from the real attributes
 };
 
 // 
@@ -82,10 +83,23 @@ private:
     static void drawInputField  (Renderer&, int x, int y, int w,
                                  const std::string& label,
                                  const std::string& value, bool focused);
+    // Two buttons, or three when `extra_text` is given (the Create button of
+    // the directory picker). The extra one sits left of the other two.
     static void drawButtons     (Renderer&, int x, int y, int w,
                                  const std::string& ok_text,  bool ok_sel,
                                  const std::string& can_text, bool can_sel,
-                                 bool pressed);
+                                 bool pressed,
+                                 const std::string& extra_text = "",
+                                 bool extra_sel = false);
+
+    // Where the three buttons start, relative to the dialog's left edge. One
+    // place, so drawing and mouse hit-testing cannot disagree.
+    static int buttonX(int w, int which, bool has_extra);
+
+    // A small modal box asking for one line of text; "" when cancelled.
+    // Used for the new directory's name.
+    static std::string askName(Renderer& renderer, const std::string& title,
+                               const std::string& label);
 };
 
 #endif // FILEBROWSER_H

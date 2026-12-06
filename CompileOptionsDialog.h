@@ -4,6 +4,7 @@
 #include "CompilerSettings.h"
 #include "GediProject.h"
 #include "Renderer.h"
+#include "ScrollBar.h"
 #include <set>
 #include <string>
 #include <vector>
@@ -74,6 +75,7 @@ private:
     static constexpr int OPT_ROWS     = FLAGS_BOX_Y - OPT_Y;  // = 8 visible rows
 
     std::string previewCommand();       // what the preview box and Copy show
+    bool onMouseClick(const MEVENT& ev, int startx, int starty) override;
     std::vector<OptionList::Option> options(int tab);   // the list for one tab
     void runTest();                     // Test: try every option on the compiler
     std::vector<int> tabStops();        // focus order
@@ -91,6 +93,10 @@ private:
     std::vector<std::string> top_items_;     // the top row's combo items
     std::set<std::string>    unsupported_;   // options the compiler rejected when tested
     int  cmd_top_row_ = 0;
+    // The preview can be several screens of command line; same bar as the
+    // option list above it, so it scrolls with the mouse as well as the keys.
+    ScrollBar cmd_bar_;
+    int  cmd_total_rows_ = 0;       // wrapped rows, as the last draw measured them
 
     static constexpr int GRP_STANDARD = 0;   // the top row
     static constexpr int GRP_TABS     = 1;

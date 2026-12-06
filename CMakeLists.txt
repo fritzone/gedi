@@ -88,6 +88,7 @@ set(GEDI_COMMON_SOURCES
     AddFileDialog.cpp
     GediProject.cpp
     MakefileImporter.cpp
+    CMakeImporter.cpp
     ProjectPropertiesDialog.cpp
     TargetDialog.cpp
     PickTargetDialog.cpp

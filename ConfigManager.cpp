@@ -130,6 +130,10 @@ void ConfigManager::loadToolchain(Config& config) {
                                               std::vector<std::string>{});
         config.toolchain.env        = j.value("env",
                                               std::map<std::string, std::string>{});
+        config.toolchain.include_dirs = j.value("include_dirs",
+                                                std::vector<std::string>{});
+        config.toolchain.lib_dirs     = j.value("lib_dirs",
+                                                std::vector<std::string>{});
     } catch (...) {}
 }
 

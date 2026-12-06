@@ -94,6 +94,26 @@ int mkstemp(char* tmpl) {
     return fd;
 }
 
+// ---- file attributes -------------------------------------------------------------
+std::string win_file_attributes(const std::string& path) {
+    const DWORD a = GetFileAttributesA(path.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES) return {};
+
+    // The letters ATTRIB prints, in its order, space separated so they stay
+    // readable in the browser's narrow details column. FILE_ATTRIBUTE_DIRECTORY
+    // is left out: the pane says "Dir" on its own line already.
+    std::string out;
+    auto add = [&out](char c) { if (!out.empty()) out += ' '; out += c; };
+    if (a & FILE_ATTRIBUTE_READONLY)      add('R');
+    if (a & FILE_ATTRIBUTE_HIDDEN)        add('H');
+    if (a & FILE_ATTRIBUTE_SYSTEM)        add('S');
+    if (a & FILE_ATTRIBUTE_ARCHIVE)       add('A');
+    if (a & FILE_ATTRIBUTE_REPARSE_POINT) add('L');   // junction / symlink
+    if (a & FILE_ATTRIBUTE_COMPRESSED)    add('C');
+    if (a & FILE_ATTRIBUTE_ENCRYPTED)     add('E');
+    return out;
+}
+
 // ---- current executable path ----------------------------------------------------
 long win_self_exe_path(char* buf, size_t bufsize) {
     DWORD len = GetModuleFileNameA(nullptr, buf, (DWORD)bufsize);

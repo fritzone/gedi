@@ -316,23 +316,53 @@ void CompileOptionsDialog::onDraw(Renderer& renderer, int startx, int starty)
     if (cmd_top_row_ < 0)       cmd_top_row_ = 0;
     if (cmd_top_row_ > max_top) cmd_top_row_ = max_top;
 
+    cmd_total_rows_ = (int)wrapped.size();
+    cmd_bar_.layout(startx + 4 + W - 9, starty + CMD_BOX_Y + 1, CMD_VIEW_H,
+                    /*vertical=*/true, cmd_total_rows_, CMD_VIEW_H, cmd_top_row_);
+    const bool cmd_bar_shown = cmd_bar_.needed() && CMD_VIEW_H >= 2;
+    const int  text_w = (W - 8) - (cmd_bar_shown ? 1 : 0);
+
     bool cmd_focused = (getFocusedGroup() == GRP_CMD);
     for (int i = 0; i < CMD_VIEW_H; ++i) {
         int line = cmd_top_row_ + i;
         std::string text = (line < (int)wrapped.size()) ? wrapped[line] : "";
-        if ((int)text.size() < W - 8)
-            text += std::string(W - 8 - text.size(), ' ');
+        if ((int)text.size() > text_w) text = text.substr(0, text_w);
+        if ((int)text.size() < text_w)
+            text += std::string(text_w - text.size(), ' ');
         renderer.drawText(startx + 4, starty + CMD_BOX_Y + 1 + i,
                           text,
                           cmd_focused ? Renderer::CP_MENU_SELECTED : Renderer::CP_DIALOG);
     }
+    if (cmd_bar_shown) cmd_bar_.draw(renderer, Renderer::CP_DIALOG_TITLE);
+}
+
+bool CompileOptionsDialog::onMouseClick(const MEVENT& ev, int /*startx*/, int /*starty*/)
+{
+    // The bar is laid out in screen cells, so the event's own coordinates are
+    // what it wants. Drag and release have to reach it too, or the thumb sticks
+    // to the pointer after the button comes up.
+    const bool press   = (ev.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)) != 0;
+    const bool release = (ev.bstate & BUTTON1_RELEASED) != 0;
+    const bool motion  = (ev.bstate & (BUTTON1_MOTION | REPORT_MOUSE_POSITION)) != 0;
+    int new_pos = cmd_top_row_;
+    if (cmd_bar_.mouse(ev.x, ev.y, press, motion, release, new_pos)) {
+        cmd_top_row_ = new_pos;
+        setGroupFocus(GRP_CMD);
+        return true;
+    }
+    return false;
 }
 
 HandleResult CompileOptionsDialog::onKey(wint_t ch)
 {
     if (getFocusedGroup() == GRP_CMD) {
-        if (ch == KEY_UP   && cmd_top_row_ > 0) { --cmd_top_row_; return HandleResult::CONTINUE; }
-        if (ch == KEY_DOWN)                      { ++cmd_top_row_; return HandleResult::CONTINUE; }
+        const int max_top = std::max(0, cmd_total_rows_ - CMD_VIEW_H);
+        if (ch == KEY_UP   && cmd_top_row_ > 0)       { --cmd_top_row_; return HandleResult::CONTINUE; }
+        if (ch == KEY_DOWN && cmd_top_row_ < max_top) { ++cmd_top_row_; return HandleResult::CONTINUE; }
+        if (ch == KEY_PPAGE) { cmd_top_row_ = std::max(0, cmd_top_row_ - CMD_VIEW_H); return HandleResult::CONTINUE; }
+        if (ch == KEY_NPAGE) { cmd_top_row_ = std::min(max_top, cmd_top_row_ + CMD_VIEW_H); return HandleResult::CONTINUE; }
+        if (ch == KEY_HOME)  { cmd_top_row_ = 0;       return HandleResult::CONTINUE; }
+        if (ch == KEY_END)   { cmd_top_row_ = max_top; return HandleResult::CONTINUE; }
         return HandleResult::CONTINUE;
     }
 

@@ -160,6 +160,7 @@ Definition parseDefinition(const std::string& id, const json& j, const RawDef& r
         d.compile_only   = str(c, "compile_only", d.compile_only);
         d.object_output  = str(c, "object_output", d.object_output);
         d.include        = str(c, "include", d.include);
+        d.libdir         = str(c, "libdir",  d.libdir);
         d.define         = str(c, "define", d.define);
         d.exe_ext        = str(c, "exe_ext", d.exe_ext);
         d.host_libraries = boolean(c, "host_libraries", d.host_libraries);

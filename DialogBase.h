@@ -120,11 +120,16 @@ protected:
     // Mode B: intercept Tab / Shift-Tab before default navigation runs.
     // Call setGroupFocus() / setGroupBtnFocus() to redirect focus, then return true.
     // Return false to let the default logic handle it.
+    // Called after Ctrl+Tab changed the active page of the tab control, for a
+    // dialog that has to rebuild or re-scroll the page's content.
+    virtual void onTabPageChanged(int /*active*/) {}
+
     virtual bool onTab(bool /*forward*/) { return false; }
 
     // Direct access to groups so subclasses can read/write widget state
     // (e.g. sync OptionList content from a TabControl in onDraw)
     std::vector<FocusGroup>& groups() noexcept { return groups_; }
+    const std::vector<FocusGroup>& groups() const noexcept { return groups_; }
 
     // Trigger the press animation for a button by its index in the ButtonRow.
     // Safe to call from onKey() - the animation runs on the next frame.
@@ -180,6 +185,11 @@ private:
 
     //  Dispatch - Mode B 
     HandleResult dispatchGroupKey   (wint_t ch);
+
+    // Ctrl+Tab / Ctrl+Shift+Tab: page the dialog's tab control. Uses the
+    // focused group's own control if it has one, otherwise the first one in the
+    // dialog. Returns false when the dialog has no tab control at all.
+    bool cycleTabControl(bool forward);
     HandleResult dispatchGroupAltKey(wint_t ch);
 
     //  Mouse 

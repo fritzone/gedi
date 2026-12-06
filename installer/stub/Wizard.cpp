@@ -509,7 +509,7 @@ void Wizard::drawConfirm() {
 
     r_.drawText(x, y, "Ready to install.", Renderer::CP_DIALOG, A_BOLD);
     y += 2;
-    r_.drawText(x, y++, "Directory : " + dir_, Renderer::CP_DIALOG);
+    drawLabelledPath(x, y, "Directory : ", dir_);
 
     std::string comps;
     for (const auto& c : components_) if (c.selected) comps += (comps.empty() ? "" : ", ") + c.name;
@@ -561,6 +561,24 @@ void Wizard::drawProgress(const std::string& current, uint64_t done, uint64_t to
     r_.refresh();
 }
 
+// A "Label : value" line whose value may be longer than the page is wide - an
+// install path usually is. The value is folded at the content width and the
+// continuation lines are indented under it, so nothing is drawn outside the
+// frame. Not wrap(): that breaks at spaces, and a path need not have any.
+void Wizard::drawLabelledPath(int x, int& y, const std::string& label,
+                              const std::string& value) {
+    const int room = std::max(8, contentW() - (int)label.size());
+    const std::string pad(label.size(), ' ');
+    std::string rest = value;
+    bool first = true;
+    do {
+        const std::string chunk = rest.substr(0, room);
+        r_.drawText(x, y++, (first ? label : pad) + chunk, Renderer::CP_DIALOG);
+        rest.erase(0, chunk.size());
+        first = false;
+    } while (!rest.empty());
+}
+
 void Wizard::drawDone() {
     const json ui = spec_.value("ui", json::object());
     const int x = contentX();
@@ -587,7 +605,7 @@ void Wizard::drawDone() {
     for (const auto& l : wrap(ui.value("finish", std::string()), contentW()))
         r_.drawText(x, y++, l, Renderer::CP_DIALOG);
     y += 1;
-    r_.drawText(x, y++, "Installed to : " + dir_, Renderer::CP_DIALOG);
+    drawLabelledPath(x, y, "Installed to : ", dir_);
     r_.drawText(x, y++, "Files        : " + std::to_string(result_.files_written) + "  (" +
                         humanSize(result_.bytes_written) + ")", Renderer::CP_DIALOG);
     y += 1;

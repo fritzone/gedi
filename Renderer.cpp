@@ -228,8 +228,79 @@ int Renderer::getStyleFlags(ColorPairID id) const {
     return 0;
 }
 
+// One colour of a theme's "palette" block, as RGB. Accepted spellings:
+//   "#rrggbb"  "#rgb"  "rrggbb"      - hex, the usual way to write a colour
+//   [r, g, b]                        - three numbers, 0-255
+// Returns false for anything else, which leaves that colour at its default
+// rather than painting the screen with a parse accident.
+static bool parseThemeColor(const nlohmann::json& v, int& r, int& g, int& b)
+{
+    if (v.is_array() && v.size() == 3 && v[0].is_number() &&
+        v[1].is_number() && v[2].is_number()) {
+        r = v[0].get<int>(); g = v[1].get<int>(); b = v[2].get<int>();
+        return true;
+    }
+    if (!v.is_string()) return false;
+
+    std::string h = v.get<std::string>();
+    if (!h.empty() && h[0] == '#') h.erase(0, 1);
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (char c : h) if (hex(c) < 0) return false;
+
+    if (h.size() == 3) {        // "#abc" is "#aabbcc", as in CSS
+        r = hex(h[0]) * 17; g = hex(h[1]) * 17; b = hex(h[2]) * 17;
+        return true;
+    }
+    if (h.size() == 6) {
+        r = hex(h[0]) * 16 + hex(h[1]);
+        g = hex(h[2]) * 16 + hex(h[3]);
+        b = hex(h[4]) * 16 + hex(h[5]);
+        return true;
+    }
+    return false;
+}
+
 void Renderer::loadColors(const json &theme_data) {
     m_style_attributes.clear();
+
+    // A theme may redefine what the 16 colour names mean, in RGB:
+    //
+    //   "palette": { "blue": "#25407e", "brightwhite": [228, 230, 234] }
+    //
+    // Names it leaves out keep the built-in (softened) default, so a theme can
+    // adjust one colour without restating the other fifteen. The reset first is
+    // what stops the previous theme's palette from leaking into this one.
+    {
+#ifdef GEDI_GUI
+        gui_reset_palette();
+#endif
+        if (theme_data.contains("palette") && theme_data["palette"].is_object()) {
+            for (auto const& [name, val] : theme_data["palette"].items()) {
+                auto it = m_color_map.find(name);
+                if (it == m_color_map.end()) continue;      // not one of the 16
+                int r = 0, g = 0, b = 0;
+                if (!parseThemeColor(val, r, g, b)) continue;
+#ifdef GEDI_GUI
+                gui_set_palette_color(it->second, r, g, b);
+#else
+                // A terminal that can redefine its colours takes the same
+                // values, scaled to the 0-1000 curses uses. One that cannot
+                // keeps its own 16, which is the user's terminal theme and not
+                // ours to fake.
+                if (can_change_color())
+                    init_color((short)it->second,
+                               (short)(r * 1000 / 255),
+                               (short)(g * 1000 / 255),
+                               (short)(b * 1000 / 255));
+#endif
+            }
+        }
+    }
 
     auto init_colors_from_json = [&](const json& j) {
         for (auto const& [key, val] : j.items()) {

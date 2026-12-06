@@ -3,6 +3,8 @@
 #include "Renderer.h"
 #include "ScrollBar.h"
 #include <algorithm>
+#include <cctype>
+#include <set>
 #include <string>
 #include <vector>
 #include <functional>
@@ -83,16 +85,28 @@ struct ButtonRow {
 };
 
 //  CheckBox 
+// The letter marked with '&' in a widget label - "Smart &Indent" -> 'i' - or
+// '\0' when the label has none. Alt+<letter> then reaches that widget from
+// anywhere in the dialog (DialogBase::dispatchGroupAltKey).
+inline char widgetHotkey(const std::string& label) {
+    const size_t amp = label.find('&');
+    if (amp == std::string::npos || amp + 1 >= label.size()) return '\0';
+    return (char)std::tolower((unsigned char)label[amp + 1]);
+}
+
 struct CheckBox {
     std::string label;
     bool&       value;
     int         x, y;
 
+    char hotkey() const { return widgetHotkey(label); }
+
     void draw(Renderer& renderer, int startx, int starty, bool focused) const {
         renderer.drawText(startx + x, starty + y,
                           value ? "[X]" : "[ ]",
                           focused ? Renderer::CP_MENU_SELECTED : Renderer::CP_DIALOG);
-        renderer.drawText(startx + x + 4, starty + y, label, Renderer::CP_DIALOG);
+        // drawStyledText underlines the letter behind the '&' and draws no '&'.
+        renderer.drawStyledText(startx + x + 4, starty + y, label, Renderer::CP_DIALOG);
     }
 
     bool handleKey(wint_t ch) {
@@ -109,11 +123,13 @@ struct Spinner {
     int         min_val, max_val;
     int         x, y;
 
+    char hotkey() const { return widgetHotkey(label); }
+
     void draw(Renderer& renderer, int startx, int starty, bool focused) const {
         renderer.drawText(startx + x, starty + y,
                           "< " + std::to_string(value) + " >",
                           focused ? Renderer::CP_MENU_SELECTED : Renderer::CP_DIALOG);
-        renderer.drawText(startx + x + 8, starty + y, label, Renderer::CP_DIALOG);
+        renderer.drawStyledText(startx + x + 8, starty + y, label, Renderer::CP_DIALOG);
     }
 
     bool handleKey(wint_t ch) {
@@ -157,7 +173,7 @@ struct RadioList {
             bar.layout(startx + x + width, starty + y, visible_rows, true,
                        (int)items.size(), visible_rows, top);
             has_bar = true;
-            bar.draw(renderer, Renderer::CP_DIALOG);
+            bar.draw(renderer, Renderer::CP_DIALOG_TITLE);
         }
     }
 
@@ -315,7 +331,7 @@ struct ComboBox {
         // A list longer than its window gets the scrollbar on the frame's
         // right edge.
         layoutBar(startx, starty);
-        if (scrollable()) bar_.draw(renderer, Renderer::CP_DIALOG);
+        if (scrollable()) bar_.draw(renderer, Renderer::CP_DIALOG_TITLE);
     }
 
     //  Scrolling
@@ -473,6 +489,13 @@ struct TabControl {
             active_tab = (int)tab_names.size() - 1;
     }
 
+    // Index of the page whose name marks `key` with '&', or -1.
+    int pageForHotkey(char key) const {
+        for (int i = 0; i < (int)tab_names.size(); ++i)
+            if (widgetHotkey(tab_names[i]) == key) return i;
+        return -1;
+    }
+
     void draw(Renderer& renderer, int startx, int starty, bool focused) const {
         int cur_x = startx + x;
         for (int i = 0; i < (int)tab_names.size(); ++i) {
@@ -481,8 +504,16 @@ struct TabControl {
                             ? (focused ? Renderer::CP_MENU_SELECTED : Renderer::CP_HIGHLIGHT)
                             : Renderer::CP_DIALOG;
             int style = (i == active_tab) ? A_BOLD : 0;
-            renderer.drawText(cur_x, starty + y, label, color, style);
-            cur_x += (int)label.size() + 1;
+            // The active page is drawn plain: drawStyledText has no attribute
+            // argument, and bold+underline on the selected tab reads as noise.
+            if (i == active_tab) {
+                std::string plain = label;
+                plain.erase(std::remove(plain.begin(), plain.end(), '&'), plain.end());
+                renderer.drawText(cur_x, starty + y, plain, color, style);
+            } else {
+                renderer.drawStyledText(cur_x, starty + y, label, color);
+            }
+            cur_x += (int)label.size() - (label.find('&') == std::string::npos ? 0 : 1) + 1;
         }
         wattron(stdscr, COLOR_PAIR(Renderer::CP_DIALOG));
         mvwhline(stdscr, starty + y + 1, startx + x, ACS_HLINE, w);
@@ -505,7 +536,9 @@ struct TabControl {
         if (ev_y != starty + y) return -1;
         int cur_x = startx + x;
         for (int i = 0; i < (int)tab_names.size(); ++i) {
-            int len = (int)tab_names[i].size() + 2;   // leading + trailing space
+            // Drawn width: the '&' marker takes no column.
+            int len = (int)tab_names[i].size() + 2 -
+                      (tab_names[i].find('&') == std::string::npos ? 0 : 1);
             if (ev_x >= cur_x && ev_x < cur_x + len) return i;
             cur_x += len + 1;                          // +1 gap between labels
         }
@@ -535,6 +568,13 @@ struct OptionList {
 
     std::vector<Option> options;  // set by the subclass each time the tab changes
     int cursor    = 0;            // currently highlighted option index
+    // Groups folded away, by name. A header draws "+" when its group is in
+    // here and "-" when it is not, and the options of a folded group are left
+    // out of the row list entirely.
+    std::set<std::string> collapsed;
+    // When the highlight sits on a group header this holds its name, and
+    // `cursor` stays on the first option of that group so the two agree.
+    std::string cursor_group;
     int top_row   = 0;            // scroll offset (option index of first visible row)
     int x, y;                     // position relative to dialog top-left
     int visible_rows;
@@ -546,14 +586,21 @@ struct OptionList {
     //  Flat row view (group headers interspersed) 
     struct Row { bool is_group; std::string text; int opt_idx; };
 
+    bool isCollapsed(const std::string& group) const {
+        return collapsed.find(group) != collapsed.end();
+    }
+
     std::vector<Row> buildRows() const {
         std::vector<Row> rows;
         std::string last_group;
+        bool skipping = false;
         for (int i = 0; i < (int)options.size(); ++i) {
             if (options[i].group != last_group) {
                 last_group = options[i].group;
-                rows.push_back({ true, "- " + last_group, -1 });
+                skipping   = isCollapsed(last_group);
+                rows.push_back({ true, (skipping ? "+ " : "- ") + last_group, -1 });
             }
+            if (skipping) continue;      // folded: its options are not rows at all
             bool val = options[i].is_radio ? (*options[i].i_val == options[i].radio_val)
                      : options[i].ic_val  ? (*options[i].ic_val != 0)
                                           : *options[i].b_val;
@@ -563,13 +610,49 @@ struct OptionList {
         return rows;
     }
 
+    // The group a header row names: its text without the "+ " / "- " marker.
+    static std::string groupOfRow(const Row& r) {
+        return r.is_group && r.text.size() > 2 ? r.text.substr(2) : std::string();
+    }
+
+    // Which row the highlight is on, or -1.
+    int cursorRow(const std::vector<Row>& rows) const {
+        for (int i = 0; i < (int)rows.size(); ++i) {
+            if (!cursor_group.empty()) {
+                if (rows[i].is_group && groupOfRow(rows[i]) == cursor_group) return i;
+            } else if (!rows[i].is_group && rows[i].opt_idx == cursor) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // Move the highlight to `row`, whichever kind of row it is.
+    void setCursorToRow(const std::vector<Row>& rows, int row) {
+        if (row < 0 || row >= (int)rows.size()) return;
+        if (rows[row].is_group) {
+            cursor_group = groupOfRow(rows[row]);
+            // Keep `cursor` inside the group for callers that only read it.
+            for (int i = 0; i < (int)options.size(); ++i)
+                if (options[i].group == cursor_group) { cursor = i; break; }
+        } else {
+            cursor_group.clear();
+            cursor = rows[row].opt_idx;
+        }
+    }
+
+    // Fold or unfold one group.
+    void toggleGroup(const std::string& group) {
+        if (group.empty()) return;
+        if (isCollapsed(group)) collapsed.erase(group);
+        else                    collapsed.insert(group);
+    }
+
     void draw(Renderer& renderer, int startx, int starty, bool focused) const {
         auto rows = buildRows();
 
-        // Find the display row of the cursor option and scroll to keep it visible
-        int selected_row = -1;
-        for (int i = 0; i < (int)rows.size(); ++i)
-            if (!rows[i].is_group && rows[i].opt_idx == cursor) { selected_row = i; break; }
+        // Find the display row of the highlight and scroll to keep it visible
+        const int selected_row = cursorRow(rows);
 
         // (const-cast trick: top_row is logically mutable scroll state)
         int& top = const_cast<int&>(top_row);
@@ -581,8 +664,11 @@ struct OptionList {
         for (int i = 0; i < visible_rows && (top + i) < (int)rows.size(); ++i) {
             const auto& row = rows[top + i];
             if (row.is_group) {
+                const bool sel = focused && !cursor_group.empty() &&
+                                 groupOfRow(row) == cursor_group;
                 renderer.drawText(startx + x, starty + y + i, row.text,
-                                  Renderer::CP_DIALOG, A_BOLD);
+                                  sel ? Renderer::CP_MENU_SELECTED : Renderer::CP_DIALOG,
+                                  A_BOLD);
             } else {
                 bool sel = focused && (row.opt_idx == cursor);
                 const bool off = options[row.opt_idx].disabled;
@@ -600,7 +686,7 @@ struct OptionList {
             }
         }
         layoutBar(startx, starty, (int)rows.size());
-        if (hasBar((int)rows.size())) bar.draw(renderer, Renderer::CP_DIALOG);
+        if (hasBar((int)rows.size())) bar.draw(renderer, Renderer::CP_DIALOG_TITLE);
     }
 
     //  Scrolling
@@ -610,18 +696,11 @@ struct OptionList {
         const auto rows = buildRows();
         const int n = (int)rows.size();
         top_row = std::clamp(top, 0, std::max(0, n - visible_rows));
-        int sel_row = -1;
-        for (int i = 0; i < n; ++i)
-            if (!rows[i].is_group && rows[i].opt_idx == cursor) { sel_row = i; break; }
+        const int sel_row = cursorRow(rows);
         const int last = std::min(n, top_row + visible_rows) - 1;
         if (sel_row >= top_row && sel_row <= last) return;
-        if (sel_row < top_row) {
-            for (int i = top_row; i <= last; ++i)
-                if (!rows[i].is_group) { cursor = rows[i].opt_idx; return; }
-        } else {
-            for (int i = last; i >= top_row; --i)
-                if (!rows[i].is_group) { cursor = rows[i].opt_idx; return; }
-        }
+        if (sel_row < top_row) setCursorToRow(rows, top_row);
+        else                   setCursorToRow(rows, std::max(top_row, last));
     }
 
     // The wheel scrolls the list three rows at a time.
@@ -647,10 +726,36 @@ struct OptionList {
     }
 
     bool handleKey(wint_t ch) {
-        if (ch == KEY_UP && cursor > 0)
-        { --cursor; return true; }
-        if (ch == KEY_DOWN && cursor < (int)options.size() - 1)
-        { ++cursor; return true; }
+        const auto rows = buildRows();
+        const int at = cursorRow(rows);
+
+        // Up/Down step through the rows, group headings included: they are what
+        // you fold with, so they have to be reachable.
+        if (ch == KEY_UP) {
+            if (at > 0) { setCursorToRow(rows, at - 1); return true; }
+            return at >= 0;                     // already at the top, still ours
+        }
+        if (ch == KEY_DOWN) {
+            if (at >= 0 && at < (int)rows.size() - 1) { setCursorToRow(rows, at + 1); return true; }
+            return at >= 0;
+        }
+
+        // On a heading: Right unfolds, Left folds, Enter/Space toggles.
+        if (!cursor_group.empty()) {
+            if (ch == KEY_LEFT)  { collapsed.insert(cursor_group); return true; }
+            if (ch == KEY_RIGHT) { collapsed.erase(cursor_group);  return true; }
+            if (ch == ' ' || ch == KEY_ENTER || ch == 10 || ch == 13) {
+                toggleGroup(cursor_group);
+                return true;
+            }
+            return false;
+        }
+        // On an option, Left steps out to its heading - where folding lives.
+        if (ch == KEY_LEFT && cursor < (int)options.size()) {
+            cursor_group = options[cursor].group;
+            return true;
+        }
+
         if ((ch == ' ' || ch == KEY_ENTER || ch == 10 || ch == 13)
             && cursor < (int)options.size()) {
             auto& opt = options[cursor];
@@ -663,8 +768,9 @@ struct OptionList {
         return false;
     }
 
-    // Reset cursor and scroll when the tab changes
-    void reset() { cursor = 0; top_row = 0; bar.cancelDrag(); }
+    // Reset cursor and scroll when the tab changes. What is folded is left as
+    // it was: the groups differ per tab, so the names simply stop matching.
+    void reset() { cursor = 0; top_row = 0; cursor_group.clear(); bar.cancelDrag(); }
 };
 
 //  FocusGroup 

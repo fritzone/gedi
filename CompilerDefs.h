@@ -82,6 +82,9 @@ struct Definition {
     std::string compile_only  = "-c";       // compile without linking
     std::string object_output = "-o {out}"; // how the object file is named, with compile_only
     std::string include  = "-I{dir}";
+    // How a library search directory is named. MSVC-style linkers want
+    // /LIBPATH:, which a definition overrides; everything GCC-like takes -L.
+    std::string libdir   = "-L{dir}";
     std::string define   = "-D{def}";
     std::string exe_ext  = "host";          // "host" = ".exe" on Windows only; else literal
     bool host_libraries  = true;            // keep host -l/-L and /usr/... includes

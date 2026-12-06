@@ -113,7 +113,8 @@ void SettingsDialog::onInit()
         FocusGroup g;
         g.title = ""; g.hotkey = '\0';
         g.box_w = 0; g.box_h = 0; g.box_x = 0; g.box_y = 0;
-        g.tabcontrols.push_back(TabControl({"Editing", "Display", "Colors"}, 2, TAB_Y, INNER_W));
+        // Alt+E / Alt+D / Alt+O select a page; Ctrl+Tab pages through them.
+        g.tabcontrols.push_back(TabControl({"&Editing", "&Display", "C&olors"}, 2, TAB_Y, INNER_W));
         addGroup(std::move(g));
     }
 
@@ -124,10 +125,10 @@ void SettingsDialog::onInit()
         g.title = " Editing "; g.hotkey = '\0';
         g.box_x = 2; g.box_y = CONTENT_Y; g.box_w = INNER_W; g.box_h = CONTENT_H;
         g.draw_widgets_manually = true;
-        g.checkboxes.push_back({ "Smart Indent",     temp_smart_indent_,    4, ED_SMART_Y  });
-        g.checkboxes.push_back({ "Show Whitespace",  temp_show_whitespace_, 4, ED_WSPC_Y   });
-        g.checkboxes.push_back({ "Use Tab Character", temp_use_tab_char_,   4, ED_USETAB_Y });
-        g.spinners.push_back  ({ "Tab Size",         temp_indent_width_,  1, 16, 4, ED_TABSZ_Y });
+        g.checkboxes.push_back({ "Smart &Indent",     temp_smart_indent_,    4, ED_SMART_Y  });
+        g.checkboxes.push_back({ "Show &Whitespace",  temp_show_whitespace_, 4, ED_WSPC_Y   });
+        g.checkboxes.push_back({ "Use Tab &Character", temp_use_tab_char_,   4, ED_USETAB_Y });
+        g.spinners.push_back  ({ "&Tab Size",         temp_indent_width_,  1, 16, 4, ED_TABSZ_Y });
         addGroup(std::move(g));
     }
 
@@ -137,11 +138,11 @@ void SettingsDialog::onInit()
         g.title = " Display "; g.hotkey = '\0';
         g.box_x = 2; g.box_y = CONTENT_Y; g.box_w = INNER_W; g.box_h = CONTENT_H;
         g.draw_widgets_manually = true;
-        g.checkboxes.push_back({ "Show Line Numbers", temp_show_line_numbers_, 4, DI_LNUM_Y });
+        g.checkboxes.push_back({ "Show &Line Numbers", temp_show_line_numbers_, 4, DI_LNUM_Y });
 #ifdef GEDI_GUI
-        g.checkboxes.push_back({ "Rounded Corners", temp_rounded_corners_, 4, DI_ROUND_Y });
+        g.checkboxes.push_back({ "&Rounded Corners", temp_rounded_corners_, 4, DI_ROUND_Y });
 #endif
-        g.checkboxes.push_back({ "Inline Error Text", temp_inline_diag_, 4, DI_INLINE_Y });
+        g.checkboxes.push_back({ "&Inline Error Text", temp_inline_diag_, 4, DI_INLINE_Y });
         addGroup(std::move(g));
     }
 
@@ -149,7 +150,7 @@ void SettingsDialog::onInit()
     {
         static std::vector<std::string> hl_items{ "None", "Basic", "Advanced (Clang)" };
         FocusGroup g;
-        g.title = " Display "; g.hotkey = '\0';
+        g.title = " Display "; g.hotkey = 's';      // Alt+S: "Syntax Highlighting"
         g.box_x = 2; g.box_y = CONTENT_Y; g.box_w = INNER_W; g.box_h = CONTENT_H;
         g.draw_widgets_manually = true;
         g.radiolists.push_back({ hl_items, temp_syntax_highlight_, temp_syntax_hl_cursor_,
@@ -160,7 +161,7 @@ void SettingsDialog::onInit()
     //  Group 4: Colors tab
     {
         FocusGroup g;
-        g.title = " Colors "; g.hotkey = '\0';
+        g.title = " Colors "; g.hotkey = 'h';       // Alt+H: the theme list
         g.box_x = 2; g.box_y = CONTENT_Y; g.box_w = INNER_W; g.box_h = CONTENT_H;
         g.draw_widgets_manually = true;
         g.radiolists.push_back({ themes_, temp_theme_selected_, temp_theme_cursor_,
@@ -175,6 +176,7 @@ void SettingsDialog::onInit()
         g.title = " Display "; g.hotkey = '\0';
         g.box_x = 2; g.box_y = CONTENT_Y; g.box_w = INNER_W; g.box_h = CONTENT_H;
         g.draw_widgets_manually = true;
+        g.hotkey = 'f';                             // Alt+F: "Editor Font"
         g.radiolists.push_back({ font_names_, temp_font_selected_, temp_font_cursor_,
                                  DI_FONT_X, DI_FONT_Y, DI_FONT_ROWS });
         addGroup(std::move(g));
@@ -187,6 +189,7 @@ void SettingsDialog::onInit()
         g.title = " Editing "; g.hotkey = '\0';
         g.box_x = 2; g.box_y = CONTENT_Y; g.box_w = INNER_W; g.box_h = CONTENT_H;
         g.draw_widgets_manually = true;
+        g.hotkey = 'g';                             // Alt+G: "Text Rendering"
         g.radiolists.push_back({ render_items, temp_render_mode_, temp_render_cursor_,
                                  4, ED_RENDER_Y, ED_RENDER_ROWS });
         addGroup(std::move(g));
@@ -270,8 +273,8 @@ void SettingsDialog::onDraw(Renderer& renderer, int sx, int sy)
             sp.draw(renderer, sx, sy, focused && g.inner_focus == item++);
 #ifdef GEDI_GUI
         // Text Rendering label + radiolist (own focus group).
-        renderer.drawText(sx + 4, sy + ED_RENDER_LY, "Text Rendering:",
-                          Renderer::CP_DIALOG);
+        renderer.drawStyledText(sx + 4, sy + ED_RENDER_LY, "Text Renderin&g:",
+                                Renderer::CP_DIALOG);
         {
             bool rfocused = (getFocusedGroup() == GRP_EDITING_RENDER);
             for (auto& rl : groups()[GRP_EDITING_RENDER].radiolists)
@@ -290,8 +293,8 @@ void SettingsDialog::onDraw(Renderer& renderer, int sx, int sy)
                 cb.draw(renderer, sx, sy, focused && g.inner_focus == item++);
         }
         // Label + radiolist sub-group
-        renderer.drawText(sx + 4, sy + DI_SYNH_LY, "Syntax Highlighting:",
-                          Renderer::CP_DIALOG);
+        renderer.drawStyledText(sx + 4, sy + DI_SYNH_LY, "&Syntax Highlighting:",
+                                Renderer::CP_DIALOG);
         {
             bool focused = (getFocusedGroup() == GRP_DISPLAY_HL);
             auto& g = groups()[GRP_DISPLAY_HL];
@@ -302,8 +305,8 @@ void SettingsDialog::onDraw(Renderer& renderer, int sx, int sy)
         // Editor font listbox (right side). The RadioList in GRP_DISPLAY_FONT only
         // holds the state (cursor/scroll); it is drawn manually here as a proper
         // scrollable listbox, with every entry rendered in its own font.
-        renderer.drawText(sx + DI_FONT_X, sy + DI_FONT_LY, "Editor Font:",
-                          Renderer::CP_DIALOG);
+        renderer.drawStyledText(sx + DI_FONT_X, sy + DI_FONT_LY, "Editor &Font:",
+                                Renderer::CP_DIALOG);
         {
             auto& rl = groups()[GRP_DISPLAY_FONT].radiolists[0];
             int total   = (int)font_names_.size();

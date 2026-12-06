@@ -306,7 +306,33 @@ CompilationResult BuildSystem::runCompilationProcess(EditorBuffer& buffer, const
 
 std::string BuildSystem::settingsFlags(const CompilerSettings& s) const
 {
-    return compilers::flagsFor(s, definition(), /*for_cmake=*/false);
+    std::string f = compilers::flagsFor(s, definition(), /*for_cmake=*/false);
+    const std::string dirs = toolchainDirFlags();
+    if (!dirs.empty()) f += (f.empty() ? "" : " ") + dirs;
+    return f;
+}
+
+std::string BuildSystem::toolchainDirFlags() const
+{
+    const compilers::Definition& def = definition();
+    const Toolchain& tc = m_config.toolchain;
+
+    auto quoted = [](const std::string& s) {
+        return s.find_first_of(" \t") == std::string::npos ? s : "\"" + s + "\"";
+    };
+
+    std::string out;
+    for (const auto& d : tc.include_dirs) {
+        if (d.empty()) continue;
+        if (!out.empty()) out += " ";
+        out += quoted(fill(def.include, "dir", d));
+    }
+    for (const auto& d : tc.lib_dirs) {
+        if (d.empty()) continue;
+        if (!out.empty()) out += " ";
+        out += quoted(fill(def.libdir, "dir", d));
+    }
+    return out;
 }
 
 // Compile a one-line program once per option, each time with only that option
@@ -395,6 +421,17 @@ static std::string externalMakeCommand(const GediProject& project)
     const std::string dir  = bf.parent_path().lexically_normal().string();
     const std::string file = bf.filename().string();
 
+    // An imported CMake project: cmake owns the build. Configure first - it is
+    // nearly free when nothing changed, and it is what picks up an edited
+    // CMakeLists.txt - then build the directory the import configured.
+    if (project.build_system == "cmake" && !project.cmake_build_dir.empty()) {
+        const std::string build =
+            (std::filesystem::path(project.root) / project.cmake_build_dir)
+                .lexically_normal().string();
+        return "cmake -S \"" + dir + "\" -B \"" + build + "\""
+               " && cmake --build \"" + build + "\"";
+    }
+
     if (project.usesWmake()) {
         // wmake has no -C; -h drops the banner.  Its makefiles expect to run from their directory.
 #ifdef _WIN32
@@ -423,6 +460,23 @@ static std::string externalExecutable(const GediProject& project, const std::str
     if (chosen) {
         const ProjectTarget& t = *chosen;
         std::filesystem::path p = std::filesystem::path(project.root) / t.name;
+        // An imported CMake project puts its programs in the build directory,
+        // and a multi-config generator one level further down.
+        if (project.build_system == "cmake" && !project.cmake_build_dir.empty()) {
+            const std::filesystem::path build =
+                (std::filesystem::path(project.root) / project.cmake_build_dir).lexically_normal();
+#ifdef _WIN32
+            const std::string exe = t.name + ".exe";
+#else
+            const std::string exe = t.name;
+#endif
+            std::error_code ec;
+            for (const char* sub : { "", "Debug", "Release", "RelWithDebInfo", "MinSizeRel" }) {
+                const std::filesystem::path cand = *sub ? build / sub / exe : build / exe;
+                if (std::filesystem::exists(cand, ec)) return cand.lexically_normal().string();
+            }
+            return (build / exe).lexically_normal().string();   // not built yet
+        }
         if (project.build_system == "watcom" && !project.hasExternalBuildFile()) {
             p += project.watcomPlatform().exe_ext;              // as the generated makefile names it
             return p.lexically_normal().string();
@@ -1270,6 +1324,8 @@ std::string BuildSystem::get_full_compile_command(const std::string& base_comman
     std::string flags = def.standardFlag(settings.cpp_standard);
     const std::string rest = compilers::flagsFor(settings, def, false);
     if (!rest.empty()) flags += (flags.empty() ? "" : " ") + rest;
+    const std::string dirs = toolchainDirFlags();
+    if (!dirs.empty()) flags += (flags.empty() ? "" : " ") + dirs;
     if (flags.empty()) return base_command;
 
     // Split right after the compiler token, not on the first bare space - a

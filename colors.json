@@ -160,6 +160,24 @@
         }
     },
     "Borland Classic": {
+        "palette": {
+            "black": "#101218",
+            "blue": "#1d3268",
+            "green": "#2f7a46",
+            "cyan": "#2b7d88",
+            "red": "#96403c",
+            "magenta": "#84417e",
+            "yellow": "#8e6632",
+            "white": "#c8c8c2",
+            "brightblack": "#555960",
+            "brightblue": "#6d8fd4",
+            "brightgreen": "#79bb7d",
+            "brightcyan": "#93cfd6",
+            "brightred": "#c2564e",
+            "brightmagenta": "#c488c0",
+            "brightyellow": "#d6bd6c",
+            "brightwhite": "#e8e6df"
+        },
         "ui": {
             "default": {
                 "fg": "brightyellow",
@@ -321,6 +339,24 @@
         }
     },
     "Solarized Light": {
+        "palette": {
+            "brightwhite": "#fdf6e3",
+            "brightcyan": "#eee8d5",
+            "white": "#93a1a1",
+            "blue": "#657b83",
+            "brightblack": "#586e75",
+            "black": "#073642",
+            "brightyellow": "#b58900",
+            "yellow": "#b58900",
+            "brightred": "#cb4b16",
+            "red": "#dc322f",
+            "green": "#859900",
+            "brightgreen": "#719e07",
+            "cyan": "#2aa198",
+            "brightblue": "#268bd2",
+            "magenta": "#d33682",
+            "brightmagenta": "#6c71c4"
+        },
         "ui": {
             "default": {
                 "fg": "blue",
@@ -409,7 +445,7 @@
                 "bg": "blue"
             },
             "button_selected_hotkey": {
-                "fg": "brightyellow",
+                "fg": "brightcyan",
                 "bg": "blue"
             },
             "button_shadow": {
@@ -427,7 +463,7 @@
                 "bg": "brightwhite"
             },
             "comment": {
-                "fg": "brightcyan",
+                "fg": "white",
                 "bg": "brightwhite"
             },
             "string": {
@@ -968,6 +1004,18 @@
         }
     },
     "CGA Green": {
+        "palette": {
+            "black": "#0a120c",
+            "brightblack": "#3f6344",
+            "green": "#2f8c3e",
+            "brightgreen": "#86d68c",
+            "white": "#7fae80",
+            "brightwhite": "#c6f0c4",
+            "cyan": "#2f8c6a",
+            "brightcyan": "#86d6b4",
+            "yellow": "#9ec45c",
+            "brightyellow": "#c3e08a"
+        },
         "ui": {
             "default": {
                 "fg": "green",

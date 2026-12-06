@@ -324,7 +324,16 @@ void    gui_set_window_title(const char* title);
 // setup program had it. The window keeps normal z-order, so other applications
 // can still be switched to in front of it. Pushes a KEY_RESIZE, so the caller
 // should refresh any cached dimensions.
+// A colour scheme's own RGB for one of the 16 colours. `color` is the ncurses
+// colour number (COLOR_RED, COLOR_RED + 8, ...) that init_pair() also takes, so
+// callers never deal with the emulator's VGA ordering; components are 0-255.
+// gui_reset_palette() puts all 16 back to the built-in defaults, which a theme
+// without a palette of its own then uses.
+void    gui_set_palette_color(int color, int r, int g, int b);
+void    gui_reset_palette(void);
+
 void    gui_set_fullscreen(int on);
+int     gui_is_fullscreen(void);
 
 // Text rendering mode (the "Text Rendering" editor setting), graphical build only.
 // mode: 0 = Pixelated, 1 = Smooth, 2 = Sharp (see enum RenderMode).
@@ -364,5 +373,12 @@ void    gui_hide_image_overlay(void);
 // Ctrl+Space (opens a combo box's list). Terminals send it as NUL, which
 // Renderer::getChar turns into this; the graphical build sends it directly.
 #define KEY_CTRL_SPACE 9002
+
+// Ctrl+Tab / Ctrl+Shift+Tab (the next / previous page of a dialog's tab
+// control). Plain Tab walks the controls, so paging needs a code of its own.
+// The graphical build sends these; a terminal cannot normally report either,
+// and there Left/Right on the focused tab control does the same job.
+#define KEY_CTRL_TAB  9003
+#define KEY_CTRL_BTAB 9004
 
 #endif // GEDI_CURSES_COMPAT_H

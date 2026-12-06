@@ -950,4 +950,38 @@ bool write(const Setup& s, const std::string& python3, std::string& error) {
     return true;
 }
 
+// The two directory lists, merged into the same file as everything else. Same
+// read-modify-write as write() above, for the same reason: the file carries
+// python and the dependency opt-out too.
+bool writeDirs(const std::vector<std::string>& include_dirs,
+               const std::vector<std::string>& lib_dirs, std::string& error)
+{
+    error.clear();
+    const std::string path = configPath();
+    std::error_code ec;
+    fs::create_directories(fs::path(path).parent_path(), ec);
+
+    json j = json::object();
+    {
+        std::ifstream in(path);
+        if (in) {
+            try {
+                json existing = json::parse(in);
+                if (existing.is_object()) j = std::move(existing);
+            } catch (...) { }
+        }
+    }
+    if (include_dirs.empty()) j.erase("include_dirs");
+    else                      j["include_dirs"] = include_dirs;
+    if (lib_dirs.empty())     j.erase("lib_dirs");
+    else                      j["lib_dirs"] = lib_dirs;
+
+    std::ofstream o(path, std::ios::binary | std::ios::trunc);
+    if (!o) { error = "cannot write " + path; return false; }
+    o << j.dump(4) << "\n";
+    o.flush();
+    if (!o) { error = "cannot write " + path; return false; }
+    return true;
+}
+
 } // namespace toolchain

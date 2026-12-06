@@ -9,7 +9,11 @@ void SyntaxHighlighter::setSyntaxType(EditorBuffer& buffer) {
     std::transform(lower_filename.begin(), lower_filename.end(), lower_filename.begin(), ::tolower);
 
     // Extract basename so exact-name checks work for absolute paths too.
-    auto slash = lower_filename.rfind('/');
+    // Both separators: a path from the project panel is absolute and on Windows
+    // uses backslashes, and looking for '/' alone left "c:\...\cmakelists.txt"
+    // as the "basename" - so CMakeLists.txt opened from there was highlighted as
+    // plain text while the same file opened by name was not.
+    auto slash = lower_filename.find_last_of("/\\");
     std::string base = (slash != std::string::npos) ? lower_filename.substr(slash + 1) : lower_filename;
 
     if (ends_with(lower_filename, ".c") || ends_with(lower_filename, ".h")) { buffer.syntax_type = EditorBuffer::ST_C_CPP; }

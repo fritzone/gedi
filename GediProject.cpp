@@ -45,6 +45,8 @@ bool GediProject::save() const
         f << "build_file: " << build_file << "\n";
     if (!make_tool.empty())
         f << "make_tool: " << make_tool << "\n";
+    if (!cmake_build_dir.empty())
+        f << "cmake_build_dir: " << cmake_build_dir << "\n";
     if (build_system == "watcom")
         f << "watcom_platform: " << watcom_platform << "\n";
     for (const auto& a : aux_build_files) f << "aux_build_file: " << a << "\n";
@@ -152,6 +154,7 @@ bool GediProject::load(const std::string& path, GediProject& out)
             else if (key == "build_system") proj.build_system = val;
             else if (key == "build_file")     proj.build_file = val;
             else if (key == "make_tool")      proj.make_tool = val;
+            else if (key == "cmake_build_dir") proj.cmake_build_dir = val;
             else if (key == "watcom_platform") proj.watcom_platform = val;
             else if (key == "aux_build_file") proj.aux_build_files.push_back(val);
             else if (key == "include_dir")    proj.include_dirs.push_back(val);

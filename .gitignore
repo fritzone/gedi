@@ -17,3 +17,4 @@ thirdparty/llvm/lib/*.lib
 # hundred MB of redistributable binaries; fetched per machine, never committed.
 thirdparty/toolchain/
 thirdparty/buildtools/
+/brr

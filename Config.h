@@ -29,6 +29,13 @@ struct Toolchain {
     // Empty for the bundled toolchain, which is self-contained.
     std::vector<std::string>           bin_dirs;   // prepended to PATH
     std::map<std::string, std::string> env;        // set verbatim
+
+    // Extra directories recorded for this compiler in Options > Compiler
+    // Options. BuildSystem turns them into the definition's own include and
+    // library switches, so a compiler whose headers live somewhere unusual
+    // works without every project repeating the paths.
+    std::vector<std::string> include_dirs;
+    std::vector<std::string> lib_dirs;
 };
 
 struct Config {

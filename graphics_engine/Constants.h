@@ -45,5 +45,14 @@ struct VGAChar {
     uint8_t font_index = 0;   // 0 = default UI/border font, 1 = selected editor font
 };
 
-// Global Palette
-extern const SDL_Color PALETTE[16];
+// The 16 colours every cell's fg_index / bg_index refer to - the emulator's
+// equivalent of the VGA DAC registers. Not const: a colour scheme may redefine
+// any of them (see Renderer::loadColors and the "palette" block a theme can
+// carry in colors.json), which is how a scheme gets colours the fixed 16 of a
+// 1980s text mode never had.
+extern SDL_Color PALETTE[16];
+
+// What PALETTE holds before a theme changes anything, so loading a scheme can
+// start from a known state instead of inheriting the previous scheme's idea of
+// "red".
+extern const SDL_Color PALETTE_DEFAULT[16];

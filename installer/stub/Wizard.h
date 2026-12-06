@@ -78,6 +78,9 @@ private:
     void drawConfirm();
     void drawProgress(const std::string& current, uint64_t done, uint64_t total);
     void drawDone();
+    // Draws "<label><value>" with the value folded at the content width.
+    void drawLabelledPath(int x, int& y, const std::string& label,
+                          const std::string& value);
     void drawCurrentPage();
 
     // Reads one key, resolving the Alt prefix. The backend delivers Alt+<key> as

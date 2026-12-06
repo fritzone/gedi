@@ -1,6 +1,8 @@
 #include "DialogBase.h"
 #include "curses_compat.h"
 
+#include <algorithm>
+
 //  UTF-8 append helper (shared by dispatchChar and text_buffer typing) 
 
 static void appendUtf8(std::string& buf, wint_t ch)
@@ -334,6 +336,10 @@ bool DialogBase::tryHotkeyActivate(char lower)
 
 HandleResult DialogBase::dispatchKey(wint_t ch)
 {
+    if (ch == KEY_CTRL_TAB || ch == KEY_CTRL_BTAB) {
+        if (cycleTabControl(ch == KEY_CTRL_TAB)) return HandleResult::CONTINUE;
+    }
+
     switch (ch) {
     case 9:
         if (focus_ == btn_row_focus_index_) {
@@ -476,6 +482,37 @@ HandleResult DialogBase::dispatchGroupKey(wint_t ch)
     const int total_tabs = static_cast<int>(groups_.size())
                          + (button_row_.buttons.empty() ? 0 : 1);
 
+    // Ctrl+Tab pages the dialog's tab control, wherever the focus happens to
+    // be: the focused group's own control if it has one, else the first one in
+    // the dialog (the tab bar is normally a group of its own). Plain Tab is
+    // busy walking the controls, so paging needs a key that is not it.
+    if (ch == KEY_CTRL_TAB || ch == KEY_CTRL_BTAB) {
+        if (cycleTabControl(ch == KEY_CTRL_TAB)) return HandleResult::CONTINUE;
+    }
+
+    // Tab steps through the controls of the focused group before leaving it,
+    // so every control in a dialog is reachable with Tab alone - the arrow keys
+    // move within a group as well, but they are not the only way in.
+    if ((ch == 9 || ch == KEY_BTAB) && !inGroupButtonRow() &&
+        group_focus_ < (int)groups_.size()) {
+        auto& g = groups_[group_focus_];
+        const bool combo_open = std::any_of(g.comboboxes.begin(), g.comboboxes.end(),
+                                            [](const ComboBox& c) { return c.dropdown_open; });
+        // An OptionList owns its own cursor and a text group is a single field;
+        // neither has separate inner stops to walk.
+        const bool walkable = !g.text_buffer && g.optionlists.empty() && !combo_open;
+        if (walkable && g.innerCount() > 1) {
+            if (ch == 9 && g.inner_focus < g.innerCount() - 1) {
+                ++g.inner_focus;
+                return HandleResult::CONTINUE;
+            }
+            if (ch == KEY_BTAB && g.inner_focus > 0) {
+                --g.inner_focus;
+                return HandleResult::CONTINUE;
+            }
+        }
+    }
+
     switch (ch) {
     case 9:
         if (!onTab(true)) {
@@ -488,6 +525,8 @@ HandleResult DialogBase::dispatchGroupKey(wint_t ch)
                 if (inGroupButtonRow()) button_row_.inner_focus = 0;
             }
         }
+        if (!inGroupButtonRow() && group_focus_ < (int)groups_.size())
+            groups_[group_focus_].inner_focus = 0;
         return HandleResult::CONTINUE;
     case KEY_BTAB:
         if (!onTab(false)) {
@@ -504,6 +543,10 @@ HandleResult DialogBase::dispatchGroupKey(wint_t ch)
                 if (inGroupButtonRow())
                     button_row_.inner_focus = (int)button_row_.buttons.size() - 1;
             }
+        }
+        if (!inGroupButtonRow() && group_focus_ < (int)groups_.size()) {
+            auto& g = groups_[group_focus_];
+            g.inner_focus = std::max(0, g.innerCount() - 1);
         }
         return HandleResult::CONTINUE;
 
@@ -584,9 +627,72 @@ HandleResult DialogBase::dispatchGroupKey(wint_t ch)
     return HandleResult::CONTINUE;
 }
 
+bool DialogBase::cycleTabControl(bool forward)
+{
+    int owner = -1;
+    if (!inGroupButtonRow() && group_focus_ < (int)groups_.size() &&
+        !groups_[group_focus_].tabcontrols.empty())
+        owner = group_focus_;
+    else
+        for (int g = 0; g < (int)groups_.size(); ++g)
+            if (!groups_[g].tabcontrols.empty()) { owner = g; break; }
+
+    if (owner < 0) return false;
+
+    auto& tc = groups_[owner].tabcontrols.front();
+    const int n = (int)tc.tab_names.size();
+    if (n < 2) return true;                 // one page: nothing to page to
+    tc.active_tab = (tc.active_tab + (forward ? 1 : n - 1)) % n;
+
+    // Same bookkeeping a Left/Right on the control would have done, plus the
+    // focus: it goes to the tab bar, so Tab from here walks into the new page.
+    for (auto& g : groups_)
+        for (auto& ol : g.optionlists) ol.reset();
+    group_focus_ = owner;
+    groups_[owner].inner_focus = 0;
+    onTabPageChanged(tc.active_tab);
+    return true;
+}
+
 HandleResult DialogBase::dispatchGroupAltKey(wint_t ch)
 {
     char lower = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+
+    // A widget whose label marks this letter with '&': focus it, and act on it
+    // where acting is unambiguous - a checkbox toggles, a tab control selects
+    // the page named by the letter. A spinner is only focused; its own Left and
+    // Right then change the value.
+    for (int g = 0; g < (int)groups_.size(); ++g) {
+        auto& grp = groups_[g];
+        int item = 0;
+        for (auto& cb : grp.checkboxes) {
+            if (cb.hotkey() == lower) {
+                group_focus_ = g; grp.inner_focus = item;
+                cb.value = !cb.value;
+                return HandleResult::CONTINUE;
+            }
+            ++item;
+        }
+        for (auto& sp : grp.spinners) {
+            if (sp.hotkey() == lower) {
+                group_focus_ = g; grp.inner_focus = item;
+                return HandleResult::CONTINUE;
+            }
+            ++item;
+        }
+        item += (int)grp.comboboxes.size();
+        for (auto& tc : grp.tabcontrols) {
+            const int page = tc.pageForHotkey(lower);
+            if (page >= 0) {
+                tc.active_tab = page;
+                for (auto& gg : groups_) for (auto& ol : gg.optionlists) ol.reset();
+                group_focus_ = g; grp.inner_focus = item;
+                onTabPageChanged(page);
+                return HandleResult::CONTINUE;
+            }
+            ++item;
+        }
+    }
 
     // Group hotkeys jump focus to the group
     for (int g = 0; g < (int)groups_.size(); ++g) {
@@ -805,13 +911,21 @@ HandleResult DialogBase::dispatchMouse(const MEVENT& ev, int startx, int starty)
             group_focus_ = g;
             const auto rows = ol.buildRows();
             const int abs_row = ol.top_row + (ev.y - (starty + ol.y));
-            if (abs_row >= 0 && abs_row < (int)rows.size() && !rows[abs_row].is_group) {
-                ol.cursor = rows[abs_row].opt_idx;
-                auto& opt = ol.options[ol.cursor];
-                if (!opt.disabled) {
-                    if (opt.is_radio)    *opt.i_val  = opt.radio_val;
-                    else if (opt.ic_val) *opt.ic_val = *opt.ic_val ? 0 : 1;
-                    else                 *opt.b_val  = !*opt.b_val;
+            if (abs_row >= 0 && abs_row < (int)rows.size()) {
+                if (rows[abs_row].is_group) {
+                    // A click on a heading folds or unfolds its group - the "+"
+                    // and "-" in front of it say which way it will go.
+                    ol.setCursorToRow(rows, abs_row);
+                    ol.toggleGroup(OptionList::groupOfRow(rows[abs_row]));
+                } else {
+                    ol.cursor = rows[abs_row].opt_idx;
+                    ol.cursor_group.clear();
+                    auto& opt = ol.options[ol.cursor];
+                    if (!opt.disabled) {
+                        if (opt.is_radio)    *opt.i_val  = opt.radio_val;
+                        else if (opt.ic_val) *opt.ic_val = *opt.ic_val ? 0 : 1;
+                        else                 *opt.b_val  = !*opt.b_val;
+                    }
                 }
             }
             return HandleResult::CONTINUE;
@@ -884,9 +998,16 @@ HandleResult DialogBase::dispatchMouse(const MEVENT& ev, int startx, int starty)
                     auto rows = ol.buildRows();
                     int row_i   = ev.y - (starty + ol.y);
                     int abs_row = ol.top_row + row_i;
-                    if (abs_row >= 0 && abs_row < (int)rows.size() && !rows[abs_row].is_group) {
+                    if (abs_row >= 0 && abs_row < (int)rows.size()) {
                         group_focus_ = g;
+                        if (rows[abs_row].is_group) {
+                            // Clicking a heading folds or unfolds its group.
+                            ol.setCursorToRow(rows, abs_row);
+                            ol.toggleGroup(OptionList::groupOfRow(rows[abs_row]));
+                            return HandleResult::CONTINUE;
+                        }
                         ol.cursor = rows[abs_row].opt_idx;
+                        ol.cursor_group.clear();
                         auto& opt = ol.options[ol.cursor];
                         if (opt.disabled)    return HandleResult::CONTINUE;
                         if (opt.is_radio)    *opt.i_val  = opt.radio_val;

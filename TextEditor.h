@@ -245,6 +245,10 @@ public:
 private:
     void updateMenuLabels();
     std::string formatMenuItem(const std::string& label, EditorAction action, int width = 30);
+    // Screen columns a menu item string takes; '&' marks an accelerator and
+    // takes none. Used for every menu layout decision, padding and box width.
+    static int menuVisibleWidth(const std::string& s);
+    static constexpr int kMenuItemWidth = 30;   // visible columns, every submenu item
     EditorBuffer& currentBuffer() { return m_bufferManager->currentBuffer(); }
     int currentBufferIdx() const { return m_bufferManager->currentBufferIndex(); }
     void drawEditorState(int active_menu_id = -1);
@@ -294,6 +298,9 @@ private:
     void update_cursor_and_scroll();
     void handleResize();
     void ClearSelection();
+    // Anchors the selection at the cursor if nothing is selected yet, so a
+    // shifted movement key can simply move and then call UpdateSelection().
+    void StartSelectionIfNeeded();
     void UpdateSelection();
     void DeleteSelection();
     void HandleCopy();
@@ -318,6 +325,13 @@ private:
     void clearSemanticColorsFrom(EditorBuffer& buffer, int from_line_0based);
     void insertSemanticLine(EditorBuffer& buffer, int split_line_0based);
     void removeSemanticLines(EditorBuffer& buffer, int merge_target_0based, int lines_removed);
+
+    // Breakpoints are remembered as line numbers, so an edit that adds or
+    // removes lines above one has to move it with its line. Called from the
+    // same places as the semantic-colour shifts: after_line is 1-based and the
+    // last line that keeps its number; delta is how many lines appeared (+) or
+    // vanished (-) directly after it.
+    void shiftBreakpoints(const EditorBuffer& buffer, int after_line, int delta);
     void removeSemanticLine(EditorBuffer& buffer, int removed_line_0based);
     void saveSession();
     void restoreSession();
@@ -337,6 +351,9 @@ private:
     void CreateNewProject();
     void OpenProject();
     // Import a Makefile as a project (Project > Open Project on a makefile).
+    // Open Project on a CMakeLists.txt: asks for a build directory, lets CMake
+    // configure it and builds the project model from what CMake reports.
+    void ImportCMakeProject(const std::string& cmakelists);
     void ImportMakefileProject(const std::string& makefile);
     // Open the files of a freshly loaded m_project in the editor.
     void activateLoadedProject();

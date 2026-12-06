@@ -9,11 +9,37 @@
 #include <SDL2/SDL_image.h>
 #endif
 
-const SDL_Color PALETTE[16] = {
-    {0x00, 0x00, 0x00, 0xFF}, {0x00, 0x00, 0xA8, 0xFF}, {0x00, 0xA8, 0x00, 0xFF}, {0x00, 0xA8, 0xA8, 0xFF},
-    {0xA8, 0x00, 0x00, 0xFF}, {0xA8, 0x00, 0xA8, 0xFF}, {0xA8, 0x54, 0x00, 0xFF}, {0xA8, 0xA8, 0xA8, 0xFF},
-    {0x54, 0x54, 0x54, 0xFF}, {0x54, 0x54, 0xFC, 0xFF}, {0x54, 0xFC, 0x54, 0xFF}, {0x54, 0xFC, 0xFC, 0xFF},
-    {0xFC, 0x54, 0x54, 0xFF}, {0xFC, 0x54, 0xFC, 0xFF}, {0xFC, 0xFC, 0x54, 0xFF}, {0xFC, 0xFC, 0xFC, 0xFF}
+// The default palette: VGA's 16 colours with the glare taken off. Hardware VGA
+// drove fully saturated primaries and a 0xFC top end, which on a backlit LCD -
+// rather than the phosphor these colours were chosen for - reads as harsh.
+// Every hue keeps its identity and its relative brightness; the saturation and
+// the extremes are pulled in, and black is lifted off 0x000000 so the display
+// does not look like a hole. A theme that wants the original glare can set its
+// own "palette" block in colors.json.
+const SDL_Color PALETTE_DEFAULT[16] = {
+    {0x12, 0x12, 0x16, 0xFF},   //  0 black
+    {0x1F, 0x30, 0x70, 0xFF},   //  1 blue
+    {0x34, 0x84, 0x44, 0xFF},   //  2 green
+    {0x2E, 0x84, 0x8C, 0xFF},   //  3 cyan
+    {0x9C, 0x42, 0x3C, 0xFF},   //  4 red
+    {0x8A, 0x44, 0x86, 0xFF},   //  5 magenta
+    {0x94, 0x68, 0x34, 0xFF},   //  6 brown
+    {0xB2, 0xB4, 0xB8, 0xFF},   //  7 light gray
+    {0x6A, 0x6E, 0x78, 0xFF},   //  8 dark gray
+    {0x72, 0x92, 0xD8, 0xFF},   //  9 light blue
+    {0x7C, 0xC0, 0x80, 0xFF},   // 10 light green
+    {0x9A, 0xD9, 0xDE, 0xFF},   // 11 light cyan
+    {0xC4, 0x54, 0x4C, 0xFF},   // 12 light red
+    {0xC8, 0x8C, 0xC4, 0xFF},   // 13 light magenta
+    {0xD8, 0xC0, 0x70, 0xFF},   // 14 yellow
+    {0xE4, 0xE6, 0xEA, 0xFF},   // 15 white
+};
+
+SDL_Color PALETTE[16] = {
+    PALETTE_DEFAULT[0],  PALETTE_DEFAULT[1],  PALETTE_DEFAULT[2],  PALETTE_DEFAULT[3],
+    PALETTE_DEFAULT[4],  PALETTE_DEFAULT[5],  PALETTE_DEFAULT[6],  PALETTE_DEFAULT[7],
+    PALETTE_DEFAULT[8],  PALETTE_DEFAULT[9],  PALETTE_DEFAULT[10], PALETTE_DEFAULT[11],
+    PALETTE_DEFAULT[12], PALETTE_DEFAULT[13], PALETTE_DEFAULT[14], PALETTE_DEFAULT[15],
 };
 
 VgaTextEngine::VgaTextEngine() {
@@ -486,6 +512,20 @@ void VgaTextEngine::draw_mouse_overlay() {
     // If the text was RED, we must change it to WHITE or BLACK to be visible
     if (c.fg_index == RED || c.fg_index == LIGHTRED) {
         fg = PALETTE[WHITE];
+    }
+
+    // A glyph that fills its cell - the scrollbars' block and shade characters,
+    // a progress bar - would cover the red background completely and the
+    // pointer with it. Paint the whole cell red for those instead: the glyph is
+    // solid anyway, so nothing legible is lost and the pointer stays visible
+    // whatever colour the bar is drawn in.
+    const unsigned char ch = c.character_code;
+    const bool fills_cell = (ch >= 176 && ch <= 178) ||    // shades
+                            (ch >= 219 && ch <= 223) ||    // full and half blocks
+                             ch == 254;                    // centred square
+    if (fills_cell) {
+        draw_char(219, mouse_grid_x - 1, mouse_grid_y - 1, PALETTE[RED], PALETTE[c.bg_index]);
+        return;
     }
 
     // Draw the character over the existing one

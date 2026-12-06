@@ -49,6 +49,7 @@ enum class EditorAction {
 
     //  Window menu 
     ACT_TOGGLE_OUTPUT,     // Window > Output Screen / F5   - shows/hides the build output panel
+    ACT_TOGGLE_FULLSCREEN, // Window > Full Screen / Alt+Enter - graphical build only
     ACT_NEXT_BUFFER,       // Window > Next Window / F6     - switches to the next open buffer
     ACT_PREV_BUFFER,       // Window > Previous Window / Shift+F6 - switches to previous buffer
     ACT_CLOSE_BUFFER,      // Window > Close Window / Ctrl+W - closes the active buffer
@@ -119,6 +120,7 @@ class KeyBindings {
         ActionMapping{EditorAction::ACT_RUN,                "run"},
         ActionMapping{EditorAction::ACT_COMPILE_OPTIONS,    "compile_options"},
         ActionMapping{EditorAction::ACT_TOGGLE_OUTPUT,      "toggle_output"},
+        ActionMapping{EditorAction::ACT_TOGGLE_FULLSCREEN,  "toggle_fullscreen"},
         ActionMapping{EditorAction::ACT_NEXT_BUFFER,        "next_buffer"},
         ActionMapping{EditorAction::ACT_PREV_BUFFER,        "prev_buffer"},
         ActionMapping{EditorAction::ACT_CLOSE_BUFFER,       "close_buffer"},

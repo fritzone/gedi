@@ -105,4 +105,10 @@ std::string findPython();
 std::string configPath();
 bool write(const Setup& s, const std::string& python3, std::string& error);
 
+// The current compiler's extra include and library directories, merged into the
+// same file. Kept apart from write() because they are the editor's own setting:
+// setup never has them, and changing the compiler must not drop them silently.
+bool writeDirs(const std::vector<std::string>& include_dirs,
+               const std::vector<std::string>& lib_dirs, std::string& error);
+
 } // namespace toolchain

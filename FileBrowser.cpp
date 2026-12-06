@@ -5,6 +5,9 @@
 #include "curses_compat.h"
 #include "platform_compat.h"
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <system_error>
 #include <chrono>
 #include <string>
 
@@ -62,6 +65,20 @@ std::vector<FileEntry> FileBrowser::readDirectory(const std::string& path)
         struct stat st{};
         if (stat(full_path.c_str(), &st) != 0) continue;
 
+#ifdef _WIN32
+        // No owner, group or mode bits here: the CRT makes all three up. The
+        // real attributes are what Windows has to say about a file.
+        entries.push_back({
+            .name        = name,
+            .is_directory= S_ISDIR(st.st_mode),
+            .size        = st.st_size,
+            .mod_time    = st.st_mtime,
+            .permissions = st.st_mode,
+            .owner       = {},
+            .group       = {},
+            .attrs       = win_file_attributes(full_path),
+        });
+#else
         struct passwd* pw = getpwuid(st.st_uid);
         struct group*  gr = getgrgid(st.st_gid);
         entries.push_back({
@@ -72,7 +89,9 @@ std::vector<FileEntry> FileBrowser::readDirectory(const std::string& path)
             .permissions = st.st_mode,
             .owner       = pw ? pw->pw_name : std::to_string(st.st_uid),
             .group       = gr ? gr->gr_name : std::to_string(st.st_gid),
+            .attrs       = {},
         });
+#endif
     }
     closedir(dir);
     return entries;
@@ -200,8 +219,14 @@ void FileBrowser::drawFileDetails(Renderer& renderer,
         fy += 2;
     };
     field("Type:",  e->is_directory ? "Dir" : "File");
+#ifdef _WIN32
+    // Owner would be the fabricated uid 0 and Perms a constant rwxrwxrwx; the
+    // attributes are the thing that differs from file to file here.
+    field("Attrs:", e->attrs.empty() ? "-" : e->attrs);
+#else
     field("Owner:", e->owner);
     field("Perms:", formatPermissions(e->permissions));
+#endif
     if (!e->is_directory)
         field("Size:", formatSize(e->size));
     field("Mod:",   formatTime(e->mod_time).substr(0, 10));
@@ -227,10 +252,106 @@ void FileBrowser::drawButtons(Renderer& renderer,
                               int x, int y, int w,
                               const std::string& ok_text,  bool ok_sel,
                               const std::string& can_text, bool can_sel,
-                              bool pressed)
+                              bool pressed,
+                              const std::string& extra_text, bool extra_sel)
 {
-    renderer.drawButton(x + w/2 - 12, y, ok_text,  ok_sel,  pressed && ok_sel);
-    renderer.drawButton(x + w/2 + 2,  y, can_text, can_sel, pressed && can_sel);
+    if (!extra_text.empty())
+        renderer.drawButton(x + buttonX(w, 2, true), y, extra_text, extra_sel,
+                            pressed && extra_sel);
+    const bool has_extra = !extra_text.empty();
+    renderer.drawButton(x + buttonX(w, 0, has_extra), y, ok_text,  ok_sel,  pressed && ok_sel);
+    renderer.drawButton(x + buttonX(w, 1, has_extra), y, can_text, can_sel, pressed && can_sel);
+}
+
+// which: 0 = Ok, 1 = Cancel, 2 = the extra button. With three buttons the row
+// shifts left to make room for the third one on the right.
+int FileBrowser::buttonX(int w, int which, bool has_extra)
+{
+    if (!has_extra) return which == 0 ? w/2 - 12 : w/2 + 2;
+    switch (which) {
+    case 2:  return w/2 - 22;      // " C&reate "
+    case 0:  return w/2 - 11;      // " &Select "
+    default: return w/2 + 1;       // " &Cancel "
+    }
+}
+
+// A one-line question in a box of its own, drawn over whatever is behind it.
+// Enter accepts, Esc cancels, and the result is trimmed.
+std::string FileBrowser::askName(Renderer& renderer, const std::string& title,
+                                 const std::string& label)
+{
+    const int w = std::min(50, std::max(34, renderer.getWidth() - 20));
+    const int h = 7;
+    const int x = (renderer.getWidth()  - w) / 2;
+    const int y = (renderer.getHeight() - h) / 2;
+
+    WINDOW* behind = newwin(h + 1, w + 1, y, x);
+    if (behind) copywin(stdscr, behind, y, x, 0, 0, h, w, FALSE);
+
+    std::string buf;
+    bool accepted = false;
+    int  focus    = 0;            // 0 = field, 1 = Ok, 2 = Cancel
+    bool pressed  = false;
+
+    while (true) {
+        renderer.drawShadow(x, y, w, h);
+        drawFrame(renderer, x, y, w, h, title);
+        drawInputField(renderer, x + 1, y + 2, w - 2, label, buf, focus == 0);
+        drawButtons(renderer, x, y + h - 3, w, " &Ok ", focus == 1,
+                    " &Cancel ", focus == 2, pressed);
+        if (focus == 0) {
+            const std::string full_label = " " + label + " ";
+            renderer.showCursor();
+            renderer.setCursor(x + 2 + (int)full_label.size() + (int)buf.size(), y + 2);
+        } else {
+            renderer.hideCursor();
+        }
+        renderer.refresh();
+        if (pressed) { napms(100); break; }
+
+        wint_t ch = renderer.getChar();
+        if (ch == 27) {                       // Esc, or Alt+<key>
+            timeout(50);
+            wint_t next = renderer.getChar();
+            timeout(-1);
+            if (next == (wint_t)ERR) break;   // bare Esc: cancelled
+            const char lower = (char)std::tolower((int)next);
+            if (lower == 'o') { accepted = true; pressed = true; }
+            else if (lower == 'c') pressed = true;
+            continue;
+        }
+        if (ch == 9 || ch == KEY_BTAB) { focus = (focus + (ch == 9 ? 1 : 2)) % 3; continue; }
+        if (ch == KEY_LEFT  && focus == 2) { focus = 1; continue; }
+        if (ch == KEY_RIGHT && focus == 1) { focus = 2; continue; }
+        if (ch == KEY_ENTER || ch == 10 || ch == 13) {
+            if (focus != 2) { accepted = true; pressed = true; }
+            else            pressed = true;
+            continue;
+        }
+        if (ch == ' ' && focus != 0) {
+            if (focus == 1) accepted = true;
+            pressed = true;
+            continue;
+        }
+        if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
+            // UTF-8 aware: drop the continuation bytes with their lead byte.
+            while (!buf.empty() && ((unsigned char)buf.back() & 0xC0) == 0x80) buf.pop_back();
+            if (!buf.empty()) buf.pop_back();
+            continue;
+        }
+        if (focus == 0 && ch > 31 && ch < KEY_MIN) buf += wchar_to_utf8(ch);
+    }
+
+    if (behind) {
+        copywin(behind, stdscr, 0, 0, y, x, y + h, x + w, FALSE);
+        delwin(behind);
+    }
+    renderer.hideCursor();
+    if (!accepted) return "";
+
+    while (!buf.empty() && (buf.front() == ' ' || buf.front() == '\t')) buf.erase(buf.begin());
+    while (!buf.empty() && (buf.back()  == ' ' || buf.back()  == '\t')) buf.pop_back();
+    return buf;
 }
 
 //  Focus constants 
@@ -242,7 +363,8 @@ constexpr int FB_INPUT  = 1;
 constexpr int FB_FILTER = 2;
 constexpr int FB_OK     = 3;
 constexpr int FB_CANCEL = 4;
-constexpr int FB_COUNT  = 5;
+constexpr int FB_CREATE = 5;   // directory picker only
+constexpr int FB_COUNT  = 6;
 constexpr int FILTER_COMBO_X = 8;   // the "Type:" combo, after its label
 }
 
@@ -276,6 +398,8 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
     const std::string ok_text     = (mode == Mode::OPEN) ? " &Open "
                                   : (mode == Mode::SAVE) ? " &Save " : " &Select ";
     const std::string can_text    = " &Cancel ";
+    // Alt+R, not Alt+C: Cancel owns that one.
+    const std::string new_text    = dirs_only ? " C&reate " : "";
     const std::string input_label = (mode == Mode::SAVE) ? "Save:" : "File:";
 
     //  State
@@ -343,7 +467,8 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
         do {
             f = (f + step + FB_COUNT) % FB_COUNT;
         } while ((!has_input        && f == FB_INPUT)  ||
-                 (!has_filter_combo && f == FB_FILTER));
+                 (!has_filter_combo && f == FB_FILTER) ||
+                 (!dirs_only        && f == FB_CREATE));
         return f;
     };
 
@@ -354,6 +479,10 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
 
     //  Type-ahead search state 
     std::string type_search;
+    // The Create button's state: what went wrong, and the directory to put the
+    // cursor on once it shows up in the listing.
+    std::string create_error;
+    std::string select_name;
     auto type_search_clock = std::chrono::steady_clock::now();
 
     auto enter_dir = [&](const std::string& name) {
@@ -366,6 +495,7 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
             top_of_list  = 0;
             filename_buf.clear();
             type_search.clear();
+            create_error.clear();
         }
     };
 
@@ -396,6 +526,34 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
         static const std::string empty;
         if (!has_filter_combo || filter_idx >= (int)filters.size()) return empty;
         return filters[filter_idx].pattern;
+    };
+
+    // Create a directory in the one being listed and leave the cursor on it, so
+    // Select takes it straight away. Errors are reported in the path header's
+    // place - the browser has no message line, and a modal box over a modal box
+    // is worse than a line of red.
+    auto createDirectory = [&]() {
+        create_error.clear();
+        const std::string name = askName(renderer, "New Directory", "Name:");
+        if (name.empty()) return;
+        if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos) {
+            create_error = "Give a name, not a path.";
+            return;
+        }
+        std::error_code ec;
+        const std::filesystem::path target =
+            std::filesystem::path(current_path) / name;
+        if (std::filesystem::exists(target, ec)) {
+            create_error = "\"" + name + "\" is already there.";
+            return;
+        }
+        if (!std::filesystem::create_directory(target, ec)) {
+            create_error = "Could not create \"" + name + "\": " + ec.message();
+            return;
+        }
+        // The listing is rebuilt at the top of the loop; the new directory is
+        // picked out there, once it is in it.
+        select_name = name;
     };
 
     auto tryAccept = [&]() -> bool {
@@ -459,6 +617,18 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
                 entries.end());
         }
 
+        if (!select_name.empty()) {
+            for (int i = 0; i < (int)entries.size(); ++i) {
+                if (entries[i].name != select_name) continue;
+                selection = i;
+                if (selection < top_of_list) top_of_list = selection;
+                if (selection >= top_of_list + visible_rows)
+                    top_of_list = selection - visible_rows + 1;
+                break;
+            }
+            select_name.clear();
+        }
+
         if (selection >= (int)entries.size()) selection = (int)entries.size() - 1;
         if (selection < 0) selection = 0;
 
@@ -486,7 +656,11 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
         drawButtons(renderer, startx, btn_y, w,
                     ok_text,  focus == FB_OK,
                     can_text, focus == FB_CANCEL,
-                    pressed || btn_hover_pressed);
+                    pressed || btn_hover_pressed,
+                    new_text, focus == FB_CREATE);
+        if (!create_error.empty())
+            renderer.drawText(startx + 2, btn_y - 1,
+                              create_error.substr(0, w - 4), Renderer::CP_COMPILE_ERROR);
         if (filter_combo.dropdown_open)                  // over everything else
             filter_combo.drawDropdown(renderer, startx, starty);
 
@@ -539,6 +713,9 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
                 if (tryAccept()) pressed = true;
             } else if (lower == 'c') {
                 focus = FB_CANCEL; pressed = true;
+            } else if (dirs_only && lower == 'r') {
+                focus = FB_CREATE;
+                createDirectory();
             }
             continue;
         }
@@ -573,12 +750,13 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
         case KEY_DOWN:
             if (focus == FB_LIST) {
                 type_search.clear();
+                // Stops at the last entry rather than stepping out of the list:
+                // walking the files with Down should not land the focus on a
+                // button two keystrokes before you notice. Tab leaves the list.
                 if (selection < (int)entries.size() - 1) {
                     ++selection;
                     if (selection >= top_of_list + visible_rows) ++top_of_list;
                     sync_filename(entries);
-                } else {
-                    focus = next_focus(FB_LIST, +1);
                 }
             } else if (focus == FB_INPUT) {
                 focus = next_focus(FB_INPUT, +1);
@@ -662,11 +840,14 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
 
             // Lambdas for button hit-testing (same coordinates as drawButtons)
             auto overOK  = [&]{ return my == btn_y
-                                     && mx >= startx + w/2 - 12
-                                     && mx <  startx + w/2 - 12 + (int)ok_text.size(); };
+                                     && mx >= startx + buttonX(w, 0, dirs_only)
+                                     && mx <  startx + buttonX(w, 0, dirs_only) + (int)ok_text.size(); };
             auto overCan = [&]{ return my == btn_y
-                                     && mx >= startx + w/2 + 2
-                                     && mx <  startx + w/2 + 2  + (int)can_text.size(); };
+                                     && mx >= startx + buttonX(w, 1, dirs_only)
+                                     && mx <  startx + buttonX(w, 1, dirs_only) + (int)can_text.size(); };
+            auto overNew = [&]{ return dirs_only && my == btn_y
+                                     && mx >= startx + buttonX(w, 2, true)
+                                     && mx <  startx + buttonX(w, 2, true) + (int)new_text.size(); };
 
             // A drag of the open filter list's thumb.
             if (has_filter_combo && filter_combo.scrollDragging()) {
@@ -712,6 +893,11 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
             if (btn_capture >= 0) {
                 if (is_release || is_clicked) {
                     // Fire only if released over the same button that was pressed.
+                    if (btn_capture == 2 && overNew()) {
+                        btn_capture = -1; btn_hover_pressed = false;
+                        createDirectory();
+                        break;
+                    }
                     if (btn_capture == 0 && overOK()) {
                         focus = FB_OK;
                         if (tryAccept()) pressed = true;
@@ -725,6 +911,7 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
                     // Motion: update the visual pressed state.
                     if      (btn_capture == 0) btn_hover_pressed = overOK();
                     else if (btn_capture == 1) btn_hover_pressed = overCan();
+                    else if (btn_capture == 2) btn_hover_pressed = overNew();
                 }
                 break;
             }
@@ -784,6 +971,7 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
             // Button press: capture - show pressed, don't fire yet.
             if (overOK())        { btn_capture = 0; btn_hover_pressed = true; focus = FB_OK;     }
             else if (overCan())  { btn_capture = 1; btn_hover_pressed = true; focus = FB_CANCEL; }
+            else if (overNew())  { btn_capture = 2; btn_hover_pressed = true; focus = FB_CREATE; }
             break;
         }
 
@@ -802,7 +990,9 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
 
         //  Enter 
         case KEY_ENTER: case 10: case 13:
-            if (focus == FB_CANCEL) {
+            if (focus == FB_CREATE) {
+                createDirectory();
+            } else if (focus == FB_CANCEL) {
                 pressed = true;
             } else if (focus == FB_OK || focus == FB_INPUT) {
                 if (tryAccept()) pressed = true;
@@ -819,6 +1009,7 @@ std::string FileBrowser::run(Renderer& renderer, Mode mode,
 
         //  Printable: type-ahead in list; type into filename field otherwise 
         default:
+            if (focus == FB_CREATE && ch == ' ') { createDirectory(); break; }
             if (focus == FB_LIST && ch > 31 && ch < KEY_MIN) {
                 type_search += wchar_to_utf8(ch);
                 type_search_clock = std::chrono::steady_clock::now();

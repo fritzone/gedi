@@ -59,6 +59,7 @@ void KeyBindings::loadDefaults() {
     addBinding(EditorAction::ACT_RUN, -1, "");   // run/go is the debugger's Ctrl+F9 (Turbo-style)
     addBinding(EditorAction::ACT_COMPILE_OPTIONS, -1, "");
     addBinding(EditorAction::ACT_TOGGLE_OUTPUT, KEY_F(5), "F5");
+    addBinding(EditorAction::ACT_TOGGLE_FULLSCREEN, -1, "Alt+Enter");
     addBinding(EditorAction::ACT_NEXT_BUFFER, KEY_F(6), "F6");
     addBinding(EditorAction::ACT_PREV_BUFFER, KEY_F(18), "Shift+F6"); 
     addBinding(EditorAction::ACT_CLOSE_BUFFER, CTRL('W'), "Ctrl+W");

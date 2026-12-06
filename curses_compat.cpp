@@ -304,6 +304,39 @@ static void translate_keydown(SDL_Keycode key, Uint16 mod) {
         g_eng.zoomOut(); resize_to_engine(); push_key(KEY_RESIZE); return;
     }
 
+    // Alt+Enter toggles full screen. Handled here rather than passed on: it is
+    // a property of the window, which only this layer knows about, and the
+    // text-mode build has no equivalent. gui_set_fullscreen() pushes the
+    // KEY_RESIZE that makes the editor lay itself out for the new grid.
+    if (alt && (key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
+        gui_set_fullscreen(gui_is_fullscreen() ? 0 : 1);
+        return;
+    }
+
+    // The numeric keypad with Num Lock off. A PC keyboard sends the navigation
+    // function of these keys then - that is what the arrows and Home/End/PgUp
+    // printed on them mean - but SDL reports the key itself (SDLK_KP_7), not
+    // what it currently does, so the mapping has to be made here. With Num Lock
+    // on they fall through and SDL_TEXTINPUT types the digit instead.
+    if (!(mod & KMOD_NUM)) {
+        SDL_Keycode nav = SDLK_UNKNOWN;
+        switch (key) {
+            case SDLK_KP_8: nav = SDLK_UP;       break;
+            case SDLK_KP_2: nav = SDLK_DOWN;     break;
+            case SDLK_KP_4: nav = SDLK_LEFT;     break;
+            case SDLK_KP_6: nav = SDLK_RIGHT;    break;
+            case SDLK_KP_7: nav = SDLK_HOME;     break;
+            case SDLK_KP_1: nav = SDLK_END;      break;
+            case SDLK_KP_9: nav = SDLK_PAGEUP;   break;
+            case SDLK_KP_3: nav = SDLK_PAGEDOWN; break;
+            case SDLK_KP_0: nav = SDLK_INSERT;   break;
+            case SDLK_KP_PERIOD: nav = SDLK_DELETE; break;
+            default: break;
+        }
+        // KP_5 has no navigation function; it stays silent, as on a terminal.
+        if (nav != SDLK_UNKNOWN) { key = nav; g_swallow_text = true; }
+    }
+
     switch (key) {
         case SDLK_UP:
             if (shift && ctrl) push_key(567);
@@ -341,7 +374,10 @@ static void translate_keydown(SDL_Keycode key, Uint16 mod) {
             return;
         case SDLK_RETURN:
         case SDLK_KP_ENTER: push_key(KEY_ENTER); return;
-        case SDLK_TAB:      push_key(shift ? KEY_BTAB : 9); return;
+        case SDLK_TAB:
+            if (ctrl) push_key(shift ? KEY_CTRL_BTAB : KEY_CTRL_TAB);
+            else      push_key(shift ? KEY_BTAB : 9);
+            return;
         case SDLK_ESCAPE:   push_key(27); return;
         default: break;
     }
@@ -551,13 +587,40 @@ void gui_set_window_title(const char* title) {
     if (title && g_eng.window) SDL_SetWindowTitle(g_eng.window, title);
 }
 
+// Windowed geometry, kept while full screen so leaving it restores the size and
+// zoom the window had rather than the scale the screen happened to need.
+static bool  g_fs_on         = false;
+static float g_fs_prev_scale = 0.0f;
+static int   g_fs_prev_w     = 0;
+static int   g_fs_prev_h     = 0;
+
+int gui_is_fullscreen(void) { return g_fs_on ? 1 : 0; }
+
 void gui_set_fullscreen(int on) {
     if (!g_eng.window) return;
 
     if (!on) {
         SDL_SetWindowFullscreen(g_eng.window, 0);
         SDL_SetWindowAlwaysOnTop(g_eng.window, SDL_FALSE);
+        if (g_fs_on) {
+            g_fs_on = false;
+            if (g_fs_prev_scale > 0.0f) {
+                SDL_SetWindowSize(g_eng.window, g_fs_prev_w, g_fs_prev_h);
+                g_eng.scale_factor = g_fs_prev_scale;
+                g_eng.window_w     = g_fs_prev_w;
+                g_eng.window_h     = g_fs_prev_h;
+                g_eng.updateGridDims();
+            }
+            resize_to_engine();
+            push_key(KEY_RESIZE);
+        }
         return;
+    }
+
+    if (!g_fs_on) {
+        g_fs_prev_scale = g_eng.scale_factor;
+        SDL_GetWindowSize(g_eng.window, &g_fs_prev_w, &g_fs_prev_h);
+        g_fs_on = true;
     }
 
     // Keep the window put when it loses focus. SDL otherwise minimises a
@@ -588,6 +651,17 @@ void gui_set_fullscreen(int on) {
 
     resize_to_engine();
     push_key(KEY_RESIZE);
+}
+
+void gui_set_palette_color(int color, int r, int g, int b) {
+    if (color < 0 || color > 15) return;
+    const int idx = kNcursesToVga[color & 0x0f];
+    auto clamp255 = [](int v) { return (Uint8)(v < 0 ? 0 : v > 255 ? 255 : v); };
+    PALETTE[idx] = SDL_Color{ clamp255(r), clamp255(g), clamp255(b), 0xFF };
+}
+
+void gui_reset_palette(void) {
+    for (int i = 0; i < 16; ++i) PALETTE[i] = PALETTE_DEFAULT[i];
 }
 
 void gui_set_render_mode(int mode) {

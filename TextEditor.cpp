@@ -5,6 +5,7 @@
 #include "PickTargetDialog.h"
 #include "utils.h"
 #include "TemplateEngine.h"
+#include "CMakeImporter.h"
 #include "MakefileImporter.h"
 #include "FileSearch.h"
 #include "QuickOpenDialog.h"
@@ -601,6 +602,27 @@ void TextEditor::removeSemanticLines(EditorBuffer& buffer, int merge_target_0bas
     ++buffer.semantic_cache->version;
 }
 
+void TextEditor::shiftBreakpoints(const EditorBuffer& buffer, int after_line, int delta)
+{
+    if (delta == 0 || m_breakpoints.empty()) return;
+    const std::string key = get_full_path(buffer.filename);
+    auto it = m_breakpoints.find(key);
+    if (it == m_breakpoints.end() || it->second.empty()) return;
+
+    const bool live = m_debugging && m_debugger;
+    std::set<int> moved;
+    for (int line : it->second) {
+        if (line <= after_line) { moved.insert(line); continue; }
+        const bool gone = delta < 0 && line <= after_line - delta;
+        // A live session was told the old numbers, so it has to be told again.
+        if (live) m_debugger->removeBreakpoint(key, line);
+        if (gone) continue;                        // the line itself was deleted
+        moved.insert(line + delta);
+        if (live) m_debugger->addBreakpoint(key, line + delta);
+    }
+    it->second = std::move(moved);
+}
+
 void TextEditor::removeSemanticLine(EditorBuffer& buffer, int removed_line_0based) {
     // Single-line removal: the line at removed_line_0based is deleted and its
     // content merged into removed_line_0based-1.
@@ -625,7 +647,11 @@ void TextEditor::drawEmptyDesktop() {
     int h = m_renderer->getHeight();
 
     cchar_t shade;
-    wchar_t shade_wch[] = { L'🮘', L'\0' };  // ▒ medium shade
+    // U+2592 MEDIUM SHADE, which is CP437 0xB1 and in the VGA font. Not the
+    // Legacy Computing shade this used to be: that one is above the BMP, so a
+    // 16-bit wchar_t holds only its first surrogate (MSVC C4066) and the glyph
+    // mapper has nothing to match - the desktop came out as a field of '?'.
+    wchar_t shade_wch[] = { L'▒', L'\0' };
     setcchar(&shade, shade_wch, WA_NORMAL, Renderer::CP_DESKTOP, nullptr);
 
     for (int y = 1; y < h - 1; ++y)
@@ -1434,11 +1460,18 @@ void TextEditor::handleResize() {
     update_cursor_and_scroll();
 }
 
+// Columns a menu string occupies on screen. The '&' marking the accelerator
+// letter is not drawn (drawStyledText highlights the letter behind it instead),
+// so counting raw bytes makes every label with one a column wider than it looks
+// - which is what used to leave the shortcut column ragged from item to item.
+int TextEditor::menuVisibleWidth(const std::string& s) {
+    return (int)s.length() - (int)std::count(s.begin(), s.end(), '&');
+}
+
 std::string TextEditor::formatMenuItem(const std::string& label, EditorAction action, int width) {
-    std::string key_label = m_keyBindings->getLabel(action);
-    if (key_label.empty()) return " " + label + std::string(width - label.length() - 2, ' ') + " ";
-    
-    int padding = width - label.length() - key_label.length() - 2;
+    const std::string key_label = m_keyBindings->getLabel(action);
+    // One leading and one trailing space, the shortcut flush against the right.
+    int padding = width - menuVisibleWidth(label) - menuVisibleWidth(key_label) - 2;
     if (padding < 1) padding = 1;
     return " " + label + std::string(padding, ' ') + key_label + " ";
 }
@@ -1449,9 +1482,10 @@ void TextEditor::updateMenuLabels() {
 
     {
         const std::string rf_label = "&Recent Files";
-        const std::string rf_arrow = " >";
-        int rf_pad = 30 - 1 - (int)rf_label.size() - (int)rf_arrow.size();
-        std::string rf_item = " " + rf_label + std::string(rf_pad, ' ') + rf_arrow;
+        const std::string rf_arrow = ">";
+        int rf_pad = kMenuItemWidth - 2 - menuVisibleWidth(rf_label) - menuVisibleWidth(rf_arrow);
+        if (rf_pad < 1) rf_pad = 1;
+        std::string rf_item = " " + rf_label + std::string(rf_pad, ' ') + rf_arrow + " ";
         m_submenu_file = {
             formatMenuItem("&New", EditorAction::ACT_NEW),
             formatMenuItem("&Open...", EditorAction::ACT_OPEN),
@@ -1524,7 +1558,10 @@ void TextEditor::updateMenuLabels() {
     };
 
     m_submenu_window = {
-        formatMenuItem("&Output Screen", EditorAction::ACT_TOGGLE_OUTPUT),
+        formatMenuItem("&Output Screen", EditorAction::ACT_TOGGLE_OUTPUT),      // 1
+#ifdef GEDI_GUI
+        formatMenuItem("F&ull Screen", EditorAction::ACT_TOGGLE_FULLSCREEN),    // 2
+#endif
         " -------------- ",
         formatMenuItem("&Next Window", EditorAction::ACT_NEXT_BUFFER),
         formatMenuItem("&Previous Window", EditorAction::ACT_PREV_BUFFER),
@@ -2404,6 +2441,19 @@ void TextEditor::HandleAltKey(wint_t key) {
     }
 }
 
+// Every shifted movement key needs the same preamble: if nothing is selected
+// yet, drop the anchor where the cursor is, so that moving and then calling
+// UpdateSelection() selects what was moved over.
+void TextEditor::StartSelectionIfNeeded() {
+    if (currentBufferIdx() == -1) return;
+    EditorBuffer& buffer = currentBuffer();
+    if (buffer.selecting) return;
+    buffer.selecting              = true;
+    buffer.selection_anchor_line  = buffer.current_line;
+    buffer.selection_anchor_col   = buffer.cursor_col;
+    buffer.selection_anchor_linenum = buffer.current_line_num;
+}
+
 void TextEditor::ClearSelection() {
     if (currentBufferIdx() == -1) return;
     EditorBuffer& buffer = currentBuffer();
@@ -2502,6 +2552,7 @@ void TextEditor::DeleteSelection() {
     buffer.total_lines -= lines_deleted_count;
     if (lines_deleted_count > 0)
         removeSemanticLines(buffer, p_start_linenum - 1, lines_deleted_count);
+    shiftBreakpoints(buffer, p_start_linenum, -lines_deleted_count);
     buffer.changed = true;
     ClearSelection();
 }
@@ -2604,6 +2655,7 @@ void TextEditor::HandlePaste() {
                 line_to_insert += remainder;
             }
             insertSemanticLine(buffer, buffer.current_line_num - 1);
+            shiftBreakpoints(buffer, buffer.current_line_num, +1);
             insert_line_after(buffer, last_line, line_to_insert);
             last_line = last_line->next;
             buffer.current_line_num++;
@@ -4130,6 +4182,7 @@ void TextEditor::process_key(wint_t ch) {
                         if (to_delete->next) to_delete->next->prev = buf.current_line;
                         delete to_delete; buf.changed = true;
                         removeSemanticLine(buf, buf.current_line_num);
+                        shiftBreakpoints(buf, buf.current_line_num, -1);
                     }
                     return;
                 }
@@ -4227,12 +4280,12 @@ void TextEditor::process_key(wint_t ch) {
     switch(ch) {
     case KEY_SR: case KEY_SF: case KEY_SLEFT: case KEY_SRIGHT: case KEY_SHOME: case KEY_SEND:
     case KEY_SPREVIOUS: case KEY_SNEXT:
+    case KEY_SHIFT_CTRL_LEFT: case KEY_SHIFT_CTRL_RIGHT: case KEY_SHIFT_CTRL_UP: case KEY_SHIFT_CTRL_DOWN:
     case KEY_DC:  // Del handles its own selection deletion below
         should_delete_selection = false; break;
     case KEY_UP: case KEY_DOWN: case KEY_LEFT: case KEY_RIGHT: case KEY_HOME: case KEY_END:
     case KEY_PPAGE: case KEY_NPAGE:
     case KEY_CTRL_LEFT: case KEY_CTRL_RIGHT: case KEY_CTRL_UP: case KEY_CTRL_DOWN:
-    case KEY_SHIFT_CTRL_LEFT: case KEY_SHIFT_CTRL_RIGHT: case KEY_SHIFT_CTRL_UP: case KEY_SHIFT_CTRL_DOWN:
         ClearSelection(); should_delete_selection = false; break;
     }
     if(should_delete_selection) DeleteSelection();
@@ -4265,10 +4318,10 @@ void TextEditor::process_key(wint_t ch) {
     case KEY_SEND: if (!buffer.selecting) { buffer.selecting = true; buffer.selection_anchor_line = buffer.current_line; buffer.selection_anchor_col = buffer.cursor_col; buffer.selection_anchor_linenum = buffer.current_line_num; } buffer.cursor_col = buffer.current_line->text.length() + 1; UpdateSelection(); break;
     case KEY_SPREVIOUS: if (!buffer.selecting) { buffer.selecting = true; buffer.selection_anchor_line = buffer.current_line; buffer.selection_anchor_col = buffer.cursor_col; buffer.selection_anchor_linenum = buffer.current_line_num; } { int h = m_text_area_end_y - m_text_area_start_y + 1; for(int i=0;i<h && buffer.current_line->prev; ++i) {buffer.cursor_screen_y--; buffer.current_line=buffer.current_line->prev; buffer.current_line_num--;} } UpdateSelection(); break;
     case KEY_SNEXT: if (!buffer.selecting) { buffer.selecting = true; buffer.selection_anchor_line = buffer.current_line; buffer.selection_anchor_col = buffer.cursor_col; buffer.selection_anchor_linenum = buffer.current_line_num; } { int h = m_text_area_end_y - m_text_area_start_y + 1; for(int i=0;i<h && buffer.current_line->next; ++i) {buffer.cursor_screen_y++; buffer.current_line=buffer.current_line->next; buffer.current_line_num++;} } UpdateSelection(); break;
-    case KEY_SHIFT_CTRL_LEFT:  GoToPreviousWord(); break;
-    case KEY_SHIFT_CTRL_RIGHT: GoToNextWord(); break;
-    case KEY_SHIFT_CTRL_UP:    GoToPreviousParagraph(); break;
-    case KEY_SHIFT_CTRL_DOWN:  GoToNextParagraph(); break;
+    case KEY_SHIFT_CTRL_LEFT:  StartSelectionIfNeeded(); GoToPreviousWord();      UpdateSelection(); break;
+    case KEY_SHIFT_CTRL_RIGHT: StartSelectionIfNeeded(); GoToNextWord();          UpdateSelection(); break;
+    case KEY_SHIFT_CTRL_UP:    StartSelectionIfNeeded(); GoToPreviousParagraph(); UpdateSelection(); break;
+    case KEY_SHIFT_CTRL_DOWN:  StartSelectionIfNeeded(); GoToNextParagraph();     UpdateSelection(); break;
     case 9: { // Tab key
         const std::string& line_text = buffer.current_line->text;
         int cursor_idx = buffer.cursor_col - 1;
@@ -4334,6 +4387,7 @@ void TextEditor::process_key(wint_t ch) {
         int new_cursor_col = indent_str.length() + 1;
 
         insertSemanticLine(buffer, buffer.current_line_num - 1);
+        shiftBreakpoints(buffer, buffer.current_line_num, +1);
         insert_line_after(buffer, buffer.current_line, new_line_text);
 
         buffer.cursor_screen_y++;
@@ -4352,6 +4406,7 @@ void TextEditor::process_key(wint_t ch) {
             buffer.current_line->next = to_delete->next; if (to_delete->next) to_delete->next->prev = buffer.current_line;
             delete to_delete; buffer.changed = true;
             removeSemanticLine(buffer, buffer.current_line_num);  // removed line was at current_line_num (now decremented)
+            shiftBreakpoints(buffer, buffer.current_line_num, -1);
         }
         break;
     case KEY_DC:
@@ -4366,6 +4421,7 @@ void TextEditor::process_key(wint_t ch) {
             buffer.current_line->next = to_delete->next; if(to_delete->next) to_delete->next->prev = buffer.current_line;
             delete to_delete; buffer.changed = true;
             removeSemanticLine(buffer, buffer.current_line_num);  // next line (0-based = current_line_num) was deleted
+            shiftBreakpoints(buffer, buffer.current_line_num, -1);
         }
         break;
     case KEY_IC: buffer.insert_mode = !buffer.insert_mode; break;
@@ -4563,15 +4619,17 @@ void TextEditor::CreateNewProject()
 void TextEditor::OpenProject()
 {
     std::string path = FileBrowser::open(*m_renderer, "Open Project", {
-        {"Projects & Makefiles",    "*.gproj;Makefile;makefile;GNUmakefile;*.mk;*.mak"},
-        {"Project Files (*.gproj)", "*.gproj"},
-        {"Makefiles",               "Makefile;makefile;GNUmakefile;*.mk;*.mak;*.make"},
-        {"All Files (*)",           ""},
+        {"Projects, CMake & Makefiles", "*.gproj;CMakeLists.txt;Makefile;makefile;GNUmakefile;*.mk;*.mak"},
+        {"Project Files (*.gproj)",     "*.gproj"},
+        {"CMake (CMakeLists.txt)",      "CMakeLists.txt"},
+        {"Makefiles",                   "Makefile;makefile;GNUmakefile;*.mk;*.mak;*.make"},
+        {"All Files (*)",               ""},
     });
     if (path.empty()) return;
 
     const bool is_gproj = path.size() >= 6 && path.substr(path.size() - 6) == ".gproj";
     if (!is_gproj) {
+        if (CMakeImporter::looksLikeCMakeLists(path)) { ImportCMakeProject(path); return; }
         if (MakefileImporter::looksLikeMakefile(path) ||
             msgwin_yesno("Import this file as a Makefile project?", path) == 1)
             ImportMakefileProject(path);
@@ -4627,6 +4685,85 @@ void TextEditor::activateLoadedProject()
         openFile((fs::path(m_project.root) / build_filename).lexically_normal().string());
 
     handleResize();
+}
+
+void TextEditor::ImportCMakeProject(const std::string& cmakelists)
+{
+    namespace fs = std::filesystem;
+
+    // Where to configure. CMake needs a build directory of its own and will not
+    // use the source tree, so this is asked rather than assumed - but <root>/build
+    // is what nearly everyone wants, so it is one keypress.
+    std::string build_dir = CMakeImporter::defaultBuildDir(cmakelists);
+    const int answer = msgwin_yesno("Configure CMake in this build directory?", build_dir);
+    if (answer < 0) return;                       // Esc: not now
+    if (answer != 1) {
+        build_dir = FileBrowser::selectDirectory(*m_renderer);
+        if (build_dir.empty()) return;
+    }
+
+    {
+        int w = m_renderer->getWidth(), h = m_renderer->getHeight();
+        const std::string wait_msg = " Configuring CMake... ";
+        m_renderer->drawText((w - (int)wait_msg.size()) / 2, h - 1,
+                             wait_msg, Renderer::CP_STATUS_BAR_HIGHLIGHT);
+        m_renderer->refresh();
+    }
+
+    CMakeImportResult res = CMakeImporter::import(cmakelists, build_dir);
+    if (!res.ok) {
+        std::string msg = "Could not import this CMake project:\n" + res.error;
+        // The configure log is where the real reason lives; the tail of it is
+        // the part that says what went wrong.
+        if (!res.cmake_output.empty() && res.error.find("CMake said:") == std::string::npos) {
+            std::string tail = res.cmake_output;
+            if (tail.size() > 600) tail = "..." + tail.substr(tail.size() - 600);
+            msg += "\n\nCMake said:\n" + tail;
+        }
+        msgwin(msg);
+        return;
+    }
+
+    //  Summary
+    GediProject& proj = res.project;
+    std::string summary = "Imported '" + proj.name + "' from CMake:\n";
+    const size_t max_listed = 8;
+    for (size_t i = 0; i < proj.targets.size() && i < max_listed; ++i) {
+        const auto& t = proj.targets[i];
+        summary += "  " + t.name + " [" + t.abbr() + "] - " +
+                   std::to_string(t.sources.size()) + " file(s)\n";
+    }
+    if (proj.targets.size() > max_listed)
+        summary += "  ... and " + std::to_string(proj.targets.size() - max_listed) + " more target(s)\n";
+    summary += std::to_string(res.source_count) + " source/header file(s) in total.";
+    if (!proj.include_dirs.empty())
+        summary += "\n" + std::to_string(proj.include_dirs.size()) +
+                   " include dir(s) used for code navigation.";
+    if (!res.sources_json.empty())
+        summary += "\n\nThe file list CMake reported is in\n" + res.sources_json;
+    if (!res.warnings.empty()) {
+        summary += "\n\nNotes:";
+        for (size_t i = 0; i < res.warnings.size() && i < 4; ++i)
+            summary += "\n- " + res.warnings[i];
+        if (res.warnings.size() > 4)
+            summary += "\n- (" + std::to_string(res.warnings.size() - 4) + " more)";
+    }
+    summary += "\n\nCMakeLists.txt stays in charge of the build;\ngedi runs 'cmake' but never rewrites it.";
+    msgwin(summary);
+
+    //  Offer to save a .gproj next to the CMakeLists.txt, so the project opens
+    //  straight away next time instead of configuring again.
+    const std::string gproj = proj.projectFilePath();
+    bool save = msgwin_yesno("Save this project as a .gproj file?", gproj) == 1;
+    std::error_code ec;
+    if (save && fs::exists(gproj, ec) &&
+        msgwin_yesno("Project file already exists. Overwrite?", gproj) != 1)
+        save = false;
+    if (save && !proj.save())
+        msgwin("Could not write " + gproj);
+
+    m_project = std::move(proj);
+    activateLoadedProject();
 }
 
 void TextEditor::ImportMakefileProject(const std::string& makefile)
@@ -4939,13 +5076,15 @@ void TextEditor::addFileFromProjectPanel()
     if (m_project_panel_cursor >= 0 && m_project_panel_cursor < (int)entries.size()) {
         const PanelEntry& e = entries[m_project_panel_cursor];
         if (e.kind != PanelEntry::BUILD_FILE) ti = e.target_idx;
-        std::string near;
-        if (e.kind == PanelEntry::SOURCE_FILE) near = e.display;
+        // Not "near": windows.h defines that as an empty macro, so the variable
+        // name would vanish and the Windows build would not compile.
+        std::string nearby;
+        if (e.kind == PanelEntry::SOURCE_FILE) nearby = e.display;
         else if (e.kind == PanelEntry::TARGET_HEADER && ti >= 0 && ti < (int)m_project.targets.size() &&
                  !m_project.targets[ti].sources.empty())
-            near = m_project.targets[ti].sources.front();
-        if (!near.empty())
-            dir = (fs::path(m_project.root) / near).parent_path().lexically_normal().string();
+            nearby = m_project.targets[ti].sources.front();
+        if (!nearby.empty())
+            dir = (fs::path(m_project.root) / nearby).parent_path().lexically_normal().string();
     }
 
     int added_ti = -1;
@@ -5105,24 +5244,28 @@ MenuAction TextEditor::CallSubMenu(const std::vector<std::string>& menuItems, in
         for(size_t i = 0; i < m_bufferManager->bufferCount() && i < 10; ++i) {
             std::string hotkey_num = (i < 9) ? std::to_string(i + 1) : "0";
             std::string filename_to_display = get_filename_from_path(get_full_path(m_bufferManager->getBuffer(i).filename));
+            // Laid out like formatMenuItem(): same visible width, same one-space
+            // margins, so the Alt+n column lines up with the shortcuts above it.
             std::string text_part = " &" + hotkey_num + " " + filename_to_display;
-            std::string hotkey_part = "Alt+" + hotkey_num + " ";
-            const int total_width = 28;
-            if (text_part.length() + hotkey_part.length() + 1 > total_width) {
-                int available_len = total_width - hotkey_part.length() - 1 - 3;
-                if (available_len < 5) available_len = 5;
-                text_part = text_part.substr(0, available_len) + "...";
+            const std::string hotkey_part = "Alt+" + hotkey_num;
+            int padding = kMenuItemWidth - menuVisibleWidth(text_part)
+                                         - menuVisibleWidth(hotkey_part) - 1;
+            if (padding < 1) {
+                const int room = kMenuItemWidth - 1 - (int)hotkey_part.size() - 1 - 4 - 3;
+                text_part = text_part.substr(0, std::max(8, room + 4)) + "...";
+                padding = kMenuItemWidth - menuVisibleWidth(text_part)
+                                         - menuVisibleWidth(hotkey_part) - 1;
+                if (padding < 1) padding = 1;
             }
-            int padding = total_width - text_part.length() - hotkey_part.length() + 2;
-            std::string item = text_part + std::string(padding, ' ') + hotkey_part;
-            finalMenuItems.push_back(item);
+            finalMenuItems.push_back(text_part + std::string(padding, ' ') + hotkey_part + " ");
         }
         item_disabled.resize(finalMenuItems.size(), false);
     }
 
     int w = 0;
     for(const auto& item : finalMenuItems) {
-        if (item.length() > (size_t)w) w = item.length();
+        const int vis = menuVisibleWidth(item);
+        if (vis > w) w = vis;
     }
     w += 4;
     int h = finalMenuItems.size() + 2;
@@ -5404,19 +5547,33 @@ MenuAction TextEditor::CallSubMenu(const std::vector<std::string>& menuItems, in
                 else if (selection == 7) ShowFileInProjectPanel();
                 else if (selection == 9) compileAndRun(run_targets.empty() ? std::string() : run_targets.front());
                 break;
-            case 7: // Window
+            case 7: { // Window
+                // Full Screen only exists in the graphical build, so everything
+                // after it shifts by one there.
+#ifdef GEDI_GUI
+                const int fs = 1;
+#else
+                const int fs = 0;
+#endif
                 if (selection == 1) {
                     m_output_screen_visible = !m_output_screen_visible;
                     if (!m_output_screen_visible) handleResize();
                 }
-                else if (selection == 3) NextWindow();
-                else if (selection == 4) PreviousWindow();
-                else if (selection == 5) CloseWindow();
-                else if (selection > 6) {
-                    int buffer_idx = selection - 7;
+#ifdef GEDI_GUI
+                else if (selection == 2) {
+                    gui_set_fullscreen(gui_is_fullscreen() ? 0 : 1);
+                    handleResize();
+                }
+#endif
+                else if (selection == 3 + fs) NextWindow();
+                else if (selection == 4 + fs) PreviousWindow();
+                else if (selection == 5 + fs) CloseWindow();
+                else if (selection > 6 + fs) {
+                    int buffer_idx = selection - (7 + fs);
                     if (buffer_idx < (int)m_bufferManager->bufferCount()) SwitchToBuffer(buffer_idx);
                 }
                 break;
+            }
             case 8: // Options
                 if (selection == 1) EditorSettingsDialog();
                 else if (selection == 2) ChooseCompilerDialog();
@@ -5855,7 +6012,13 @@ void TextEditor::handleRunOutputKey(wint_t ch) {
         return;
     }
 
-    // Program finished / not running: navigation + copy.
+    // Program finished: the pane says "press any key to close this window", so
+    // any key does exactly that. The two exceptions are a mouse-selected copy,
+    // which would otherwise be unreachable, and Escape, which has a follow byte
+    // to swallow first. Scrolling long output is left to the mouse wheel, which
+    // is not a key and so keeps working (see handleRunOutputMouse).
+    if (ch == 3 && m_run_sel_active) { copyRunOutputSelection(); return; }   // Ctrl+C
+
     if (ch == 27) {                       // Esc, or Alt+<key> (e.g. Alt+F5)
         nodelay(stdscr, FALSE);
         timeout(50);
@@ -5865,16 +6028,7 @@ void TextEditor::handleRunOutputKey(wint_t ch) {
         exitPane();
         return;
     }
-    switch (ch) {
-        case KEY_PPAGE: m_run_output_scroll = std::max(0, m_run_output_scroll - visible_rows); break;
-        case KEY_NPAGE: m_run_output_scroll = std::min(max_scroll, m_run_output_scroll + visible_rows); break;
-        case KEY_UP:    m_run_output_scroll = std::max(0, m_run_output_scroll - 1); break;
-        case KEY_DOWN:  m_run_output_scroll = std::min(max_scroll, m_run_output_scroll + 1); break;
-        case KEY_HOME:  m_run_output_scroll = 0; break;
-        case KEY_END:   m_run_output_scroll = max_scroll; break;
-        case 3:         copyRunOutputSelection(); break;   // Ctrl+C
-        default: break;
-    }
+    exitPane();
 }
 
 void TextEditor::handleRunOutputMouse() {
@@ -6046,7 +6200,7 @@ void TextEditor::finishRunProgram() {
     if (!m_run_temp_exe.empty()) { std::remove(m_run_temp_exe.c_str()); m_run_temp_exe.clear(); }
     if (m_run_output_lines.empty() || !m_run_output_lines.back().empty())
         m_run_output_lines.emplace_back();
-    m_run_output_lines.emplace_back("[program finished - F5/Esc: editor]");
+    m_run_output_lines.emplace_back("[program finished - press any key to close this window]");
     m_run_cur_col = 0;
 }
 
@@ -6263,7 +6417,7 @@ void TextEditor::compileAndRun(const std::string& run_target) {
         if (captured.back() != '\n') captured += '\n';
         captured += "\n[program finished";
         if (exit_code != 0) captured += " - exit code " + std::to_string(exit_code);
-        captured += " - F5/Esc: editor]";
+        captured += " - press any key to close this window]";
     }
 
     setRunOutput(captured);
@@ -6943,7 +7097,7 @@ void TextEditor::listPaneFollow(ListPane& p, int x, int y, int w, int h,
 void TextEditor::listPaneBar(ListPane& p, int scroll, int count) {
     const int rows = p.h - 2;
     p.bar.layout(p.x + p.w - 1, p.y + 1, rows, true, count, rows, scroll);
-    if (p.bar.needed() && rows >= 3) p.bar.draw(*m_renderer, Renderer::CP_DIALOG);
+    if (p.bar.needed() && rows >= 3) p.bar.draw(*m_renderer, Renderer::CP_DIALOG_TITLE);
 }
 
 bool TextEditor::listPaneMouse(ListPane& p, bool visible, int& scroll, int& cursor, int count,

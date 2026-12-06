@@ -82,6 +82,11 @@ public:
     // The flags the settings amount to for the configured compiler.
     std::string settingsFlags(const CompilerSettings& s) const;
 
+    // The current compiler's extra include and library directories (Options >
+    // Compiler Options) as this definition's own switches, ready to go on a
+    // command line. Empty when none are recorded.
+    std::string toolchainDirFlags() const;
+
     // Try every option of the configured compiler on a one-line program and
     // collect the ones it rejects ("<id>" or "<id>:<choice>"); the result is
     // also remembered for the Compile Options dialog. False (with `error`) when
