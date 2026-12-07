@@ -18,3 +18,4 @@ thirdparty/llvm/lib/*.lib
 thirdparty/toolchain/
 thirdparty/buildtools/
 /brr
+.qtcreator/CMakeLists.txt.user

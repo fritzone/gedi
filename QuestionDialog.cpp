@@ -1,38 +1,78 @@
 #include "QuestionDialog.h"
+#include "utils.h"
+
+#include <algorithm>
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // QuestionDialog.cpp
 //
-// Layout (w=54, h=8):
+// Layout, sized to what it has to say:
 //
-//   ╔══════════════════ Question ═════════════════════╗
-//   ║                                                 ║
-//   ║  <question text>                                ║
-//   ║    <info text, bold, truncated if too long>     ║
-//   ║                                                 ║
-//   ║           [ &Yes ]    [ &No ]                   ║
-//   ║                                                 ║
-//   ╚═════════════════════════════════════════════════╝
+//   +------------------ Question ---------------------+
+//   |                                                 |
+//   |  <question text, wrapped over as many rows as   |
+//   |   it needs>                                     |
+//   |    <info text, bold, shortened if too long>     |
+//   |                                                 |
+//   |           [ &Yes ]    [ &No ]                   |
+//   |                                                 |
+//   +-------------------------------------------------+
 //
 // Button positions are computed from label widths so the row stays centred
 // even if the labels change.
 // ═══════════════════════════════════════════════════════════════════════════════
 
-static constexpr int W = 54;
-static constexpr int H = 8;
+// The box used to be a fixed 54x8 with the question drawn as one unbroken
+// line, so anything longer than about fifty characters was painted straight
+// through the right border and across the screen, and an embedded newline came
+// out as a stray glyph. Both are the caller's normal case, so the dialog now
+// measures its text first: it wraps, grows taller, and widens within limits.
+static constexpr int MIN_W  = 54;   // narrower than this looks mean
+static constexpr int MAX_W  = 72;   // wider than this is hard to read
+static constexpr int MARGIN = 4;    // border + padding, both sides
+
+//  Layout
+
+QuestionDialog::Layout QuestionDialog::layoutFor(const std::string& question,
+                                                 const std::string& info)
+{
+    Layout out;
+
+    // Wide enough for the longest line the text wants, within the limits: the
+    // text is measured against MAX_W first, so a long question widens the box
+    // before it starts wrapping.
+    const auto probe = wrap_message(question, MAX_W - MARGIN);
+    int widest = 0;
+    for (const auto& l : probe) widest = std::max(widest, (int)l.size());
+    widest = std::max(widest, (int)info.size());
+
+    out.w = std::clamp(widest + MARGIN, MIN_W, MAX_W);
+    const int inner = out.w - MARGIN;
+
+    out.lines = wrap_message(question, inner);
+
+    // The info line is a path often enough that its tail is the useful part.
+    out.info = info;
+    if ((int)out.info.size() > inner - 2)
+        out.info = "..." + out.info.substr(out.info.size() - (inner - 5));
+
+    // border + blank + text + info + blank + buttons + shadow + border
+    out.h = (int)out.lines.size() + (out.info.empty() ? 0 : 1) + 6;
+    return out;
+}
 
 //  Constructor 
 
 QuestionDialog::QuestionDialog(const std::string& question,
                                const std::string& info)
-    : DialogBase("Question", W, H)
-    , question_(question)
-    , info_(info)
+    : QuestionDialog(layoutFor(question, info))
 {
-    // Truncate info to fit: w - 6 usable chars (2-char margin each side + 1 pad)
-    const int max_w = W - 6;
-    if ((int)info_.length() > max_w)
-        info_ = "..." + info_.substr(info_.length() - (max_w - 3));
+}
+
+QuestionDialog::QuestionDialog(Layout layout)
+    : DialogBase("Question", layout.w, layout.h)
+    , layout_(std::move(layout))
+{
 }
 
 //  Static factory 
@@ -63,9 +103,9 @@ void QuestionDialog::onInit()
     const std::string no_label   = " &No ";
     const int gap        = 4;
     const int total_w    = (int)yes_label.size() + gap + (int)no_label.size();
-    const int yes_x      = (W - total_w) / 2;
+    const int yes_x      = (layout_.w - total_w) / 2;
     const int no_x       = yes_x + (int)yes_label.size() + gap;
-    const int btn_y      = H - 3;
+    const int btn_y      = layout_.h - 3;
 
     addButtons(ButtonRow{
         .buttons = {
@@ -96,9 +136,19 @@ void QuestionDialog::onInit()
 
 void QuestionDialog::onDraw(Renderer& renderer, int startx, int starty)
 {
-    renderer.drawText(startx + 2, starty + 2, question_, Renderer::CP_DIALOG);
-    if (!info_.empty())
-        renderer.drawText(startx + 4, starty + 3, info_,
+    const int inner = layout_.w - MARGIN;
+    int row = 2;
+    for (const auto& line : layout_.lines) {
+        // Belt and braces: layoutFor() already wrapped to this width, and
+        // nothing is drawn past it even if that ever stops being true.
+        renderer.drawText(startx + 2, starty + row++,
+                          line.substr(0, std::min<size_t>(line.size(), inner)),
+                          Renderer::CP_DIALOG);
+    }
+    if (!layout_.info.empty())
+        renderer.drawText(startx + 4, starty + row,
+                          layout_.info.substr(0, std::min<size_t>(layout_.info.size(),
+                                                                  std::max(0, inner - 2))),
                           Renderer::CP_DIALOG, A_BOLD);
 }
 

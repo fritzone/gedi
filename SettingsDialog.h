@@ -1,6 +1,8 @@
 #pragma once
 #include "DialogBase.h"
 #include "Renderer.h"
+#include "nlohmann/json.hpp"
+
 #include <functional>
 #include <string>
 #include <vector>
@@ -20,6 +22,14 @@ private:
     void onDraw(Renderer& renderer, int startx, int starty) override;
     bool onTab(bool forward) override;
     void applySettings();
+
+    // Show the highlighted theme for real, so what the list says and what the
+    // screen looks like are the same thing. A swatch box could not do this
+    // honestly: two schemes may share every colour pair and differ only in the
+    // palette behind them (Classic and Turbo do), and the palette is one global
+    // set of 16 - so a box drawn beside the list would show them as identical.
+    void previewTheme(int idx);
+    void restoreTheme();        // put the entry theme back, for Cancel
 
     Renderer&       renderer_;
     Config&         config_;
@@ -48,9 +58,13 @@ private:
     int  temp_font_selected_ = 0;
     int  temp_font_cursor_   = 0;
 
-    // Colors tab
+    // Theme tab
     int  temp_theme_selected_;
     int  temp_theme_cursor_;
+    nlohmann::json themes_json_;        // every theme, read once
+    std::string    entry_theme_;        // what was active when the dialog opened
+    std::string    shown_theme_;        // what the screen is showing now
+    int            previewed_cursor_ = -1;   // the row the preview was built for
 
     static constexpr int GRP_TABS         = 0;
     static constexpr int GRP_EDITING      = 1;

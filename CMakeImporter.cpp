@@ -4,6 +4,7 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -111,6 +112,82 @@ bool isSourceLike(const fs::path& p)
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+namespace {
+
+// A CMakeLists.txt with its comments removed and folded to lower case, so the
+// command search below is not fooled by "# project(...)" in a comment or by
+// CMake's case-insensitive command names ("Project", "PROJECT").
+std::string cmakeCodeOf(const fs::path& p)
+{
+    std::ifstream in(p);
+    if (!in) return {};
+    std::string out, line;
+    // The interesting commands are at the top of the file; a few hundred lines
+    // is plenty and keeps this cheap when it runs over a directory chain.
+    for (int n = 0; n < 2000 && std::getline(in, line); ++n) {
+        const size_t hash = line.find('#');
+        if (hash != std::string::npos) line.erase(hash);
+        for (char& c : line) c = (char)std::tolower((unsigned char)c);
+        out += line;
+        out += '\n';
+    }
+    return out;
+}
+
+// `cmd` called in that code: the name, any blanks, then '('.
+bool callsCommand(const std::string& code, const std::string& cmd)
+{
+    size_t at = 0;
+    while ((at = code.find(cmd, at)) != std::string::npos) {
+        // Not part of a longer identifier on the left.
+        const bool start_ok = at == 0 ||
+                              !(std::isalnum((unsigned char)code[at - 1]) || code[at - 1] == '_');
+        size_t i = at + cmd.size();
+        while (i < code.size() && (code[i] == ' ' || code[i] == '\t')) ++i;
+        if (start_ok && i < code.size() && code[i] == '(') return true;
+        at += cmd.size();
+    }
+    return false;
+}
+
+}  // namespace
+
+bool CMakeImporter::isTopLevel(const std::string& path)
+{
+    return callsCommand(cmakeCodeOf(path), "project");
+}
+
+std::string CMakeImporter::findRootCMakeLists(const std::string& path)
+{
+    std::error_code ec;
+    const fs::path start = fs::absolute(path, ec).lexically_normal();
+    fs::path dir = start.parent_path();
+
+    // Every ancestor that has a CMakeLists.txt of its own, nearest first. The
+    // walk stops after a directory that looks like a repository root: a
+    // CMakeLists.txt above that belongs to something else.
+    std::vector<fs::path> candidates;
+    for (int level = 0; level < 12; ++level) {
+        const fs::path parent = dir.parent_path();
+        if (parent.empty() || parent == dir) break;
+        dir = parent;
+
+        const fs::path cand = dir / "CMakeLists.txt";
+        if (fs::is_regular_file(cand, ec)) candidates.push_back(cand);
+
+        if (fs::exists(dir / ".git", ec) || fs::exists(dir / ".hg", ec) ||
+            fs::exists(dir / ".svn", ec))
+            break;
+    }
+    if (candidates.empty()) return {};
+
+    // The highest one that actually declares a project is the root; failing
+    // that, the highest one there is - better than nothing to offer.
+    for (auto it = candidates.rbegin(); it != candidates.rend(); ++it)
+        if (isTopLevel(it->string())) return it->string();
+    return candidates.back().string();
+}
+
 bool CMakeImporter::looksLikeCMakeLists(const std::string& path)
 {
     std::string name = fs::path(path).filename().string();
@@ -193,7 +270,13 @@ CMakeImportResult CMakeImporter::import(const std::string& cmakelists_path,
     }
     const fs::path codemodel_path = replyFileFor(reply_dir, index_json, "codemodel-v2");
     if (codemodel_path.empty()) {
-        res.error = "CMake configured the project but produced no code model.";
+        // The usual reason: this is a subdirectory of a larger project, so
+        // CMake had nothing to configure. Say that rather than talk about a
+        // code model the user never asked for.
+        res.error = isTopLevel(lists.string())
+            ? "CMake configured the project but produced no code model."
+            : "This CMakeLists.txt has no project() of its own, so CMake has\n"
+              "nothing to configure here - it belongs to a larger project.";
         return res;
     }
     std::string err;

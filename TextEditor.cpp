@@ -4687,9 +4687,42 @@ void TextEditor::activateLoadedProject()
     handleResize();
 }
 
-void TextEditor::ImportCMakeProject(const std::string& cmakelists)
+void TextEditor::ImportCMakeProject(const std::string& cmakelists_in, bool parent_settled)
 {
     namespace fs = std::filesystem;
+
+    std::string cmakelists = cmakelists_in;
+
+    // A CMakeLists.txt from a subdirectory of a larger project cannot be
+    // configured on its own: it has no project() of its own and leans on what
+    // the top-level file sets up, so CMake stops with "no project() command is
+    // present". Offer the top-level one before spending a configure on finding
+    // that out.
+    if (!parent_settled && !CMakeImporter::isTopLevel(cmakelists)) {
+        const std::string root = CMakeImporter::findRootCMakeLists(cmakelists);
+        if (!root.empty()) {
+            const int ans = msgwin_yesno(
+                "This CMakeLists.txt is part of a larger project and cannot be\n"
+                "built on its own. Open the top-level one instead?", root);
+            if (ans < 0) return;                       // Esc: not now
+            if (ans == 1) cmakelists = root;
+        } else {
+            const int ans = msgwin_yesno(
+                "This CMakeLists.txt has no project() of its own, so CMake cannot\n"
+                "build it alone. Look for the top-level CMakeLists.txt?",
+                fs::path(cmakelists).parent_path().string());
+            if (ans < 0) return;
+            if (ans == 1) {
+                const std::string picked = FileBrowser::open(*m_renderer,
+                    "Top-level CMakeLists.txt",
+                    {{"CMake (CMakeLists.txt)", "CMakeLists.txt"}, {"All Files (*)", ""}},
+                    fs::path(cmakelists).parent_path().string());
+                if (picked.empty()) return;
+                cmakelists = picked;
+            }
+        }
+        parent_settled = true;
+    }
 
     // Where to configure. CMake needs a build directory of its own and will not
     // use the source tree, so this is asked rather than assumed - but <root>/build
@@ -4712,6 +4745,17 @@ void TextEditor::ImportCMakeProject(const std::string& cmakelists)
 
     CMakeImportResult res = CMakeImporter::import(cmakelists, build_dir);
     if (!res.ok) {
+        // Configure failed. If this file is part of a larger project after all,
+        // the top-level one is the thing to try - CMake's own complaint about a
+        // missing project() is only one of the ways this shows up.
+        const std::string root = CMakeImporter::findRootCMakeLists(cmakelists);
+        if (!root.empty() && root != cmakelists) {
+            if (msgwin_yesno("CMake could not configure this directory. It belongs to a\n"
+                             "larger project - try its top-level CMakeLists.txt?", root) == 1) {
+                ImportCMakeProject(root, /*parent_settled=*/true);
+                return;
+            }
+        }
         std::string msg = "Could not import this CMake project:\n" + res.error;
         // The configure log is where the real reason lives; the tail of it is
         // the part that says what went wrong.

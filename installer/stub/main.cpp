@@ -28,7 +28,7 @@ using nlohmann::json;
 
 namespace {
 
-// The Borland Classic palette out of gedi's own colors.json, embedded so the
+// The Classic scheme out of gedi's own colors.json, embedded so the
 // installer needs no data files to look right.
 const char* THEME = R"({
   "ui": {

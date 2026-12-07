@@ -2,6 +2,7 @@
 #include "DialogBase.h"
 #include "Renderer.h"
 #include <string>
+#include <vector>
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // QuestionDialog
@@ -30,6 +31,10 @@ public:
 private:
     QuestionDialog(const std::string& question,
                    const std::string& info);
+    // The base class needs the size before any member is built, so the layout
+    // is worked out first and handed to this one.
+    struct Layout;
+    explicit QuestionDialog(Layout layout);
 
     void onInit() override;
     void onDraw(Renderer& renderer, int startx, int starty) override;
@@ -38,7 +43,16 @@ private:
     // fall-through when no input field is focused.
     HandleResult onKey(wint_t ch) override;
 
-    //  Per-instance state 
-    std::string question_;
-    std::string info_;      // already truncated to fit the dialog width
+    //  Layout, worked out from the text before the dialog is built: a long
+    //  question wraps and makes the box taller instead of running through its
+    //  frame and across the screen.
+    struct Layout {
+        int w = 0, h = 0;
+        std::vector<std::string> lines;   // the question, wrapped
+        std::string info;                 // shortened to fit, if there is one
+    };
+    static Layout layoutFor(const std::string& question, const std::string& info);
+
+    //  Per-instance state
+    Layout layout_;
 };

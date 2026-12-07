@@ -10,6 +10,34 @@
 
 namespace fs = std::filesystem;
 
+std::vector<std::string> wrap_message(const std::string& text, int width)
+{
+    std::vector<std::string> lines;
+    if (width < 1) width = 1;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        const size_t nl  = text.find('\n', pos);
+        const size_t end = (nl == std::string::npos) ? text.size() : nl;
+        std::string para = text.substr(pos, end - pos);
+        // A trailing '\r' from a CRLF source would otherwise be drawn as a glyph.
+        if (!para.empty() && para.back() == '\r') para.pop_back();
+
+        for (const std::string& l : wrap_text(para, width)) {
+            // wrap_text breaks at spaces; a long word (a path has no spaces)
+            // still has to be cut, or it runs out of the box.
+            std::string rest = l;
+            while ((int)rest.size() > width) {
+                lines.push_back(rest.substr(0, width));
+                rest.erase(0, width);
+            }
+            lines.push_back(rest);
+        }
+        if (nl == std::string::npos) break;
+        pos = end + 1;
+    }
+    return lines;
+}
+
 std::string formatPermissions(mode_t mode) {
     std::string perms = "----------";
     if (S_ISDIR(mode)) perms[0] = 'd';

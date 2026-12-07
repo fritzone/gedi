@@ -69,8 +69,9 @@ SettingsDialog::SettingsDialog(Renderer& renderer, Config& config,
     , temp_theme_selected_  (0)
     , temp_theme_cursor_    (0)
 {
-    auto themes_json = configManager_.loadThemes();
-    for (auto const& [key, val] : themes_json.items())
+    themes_json_ = configManager_.loadThemes();
+    entry_theme_ = shown_theme_ = config.color_scheme_name;
+    for (auto const& [key, val] : themes_json_.items())
         themes_.push_back(key);
     std::sort(themes_.begin(), themes_.end());
 
@@ -103,7 +104,10 @@ void SettingsDialog::show(Renderer& renderer, Config& config,
     SettingsDialog dlg(renderer, config, configManager);
     if (on_background_refresh)
         dlg.setBackgroundRefresh(std::move(on_background_refresh));
-    dlg.run(renderer);
+    const DialogResult res = dlg.run(renderer);
+    // Browsing the theme list changes the colours for real; leaving without
+    // accepting has to put the old ones back.
+    if (!res.accepted()) dlg.restoreTheme();
 }
 
 void SettingsDialog::onInit()
@@ -114,7 +118,9 @@ void SettingsDialog::onInit()
         g.title = ""; g.hotkey = '\0';
         g.box_w = 0; g.box_h = 0; g.box_x = 0; g.box_y = 0;
         // Alt+E / Alt+D / Alt+O select a page; Ctrl+Tab pages through them.
-        g.tabcontrols.push_back(TabControl({"&Editing", "&Display", "C&olors"}, 2, TAB_Y, INNER_W));
+        // Alt+E / Alt+D / Alt+H select a page; Ctrl+Tab pages through them.
+        // Not "T&heme": Alt+T already belongs to the Tab Size spinner.
+        g.tabcontrols.push_back(TabControl({"&Editing", "&Display", "T&heme"}, 2, TAB_Y, INNER_W));
         addGroup(std::move(g));
     }
 
@@ -158,10 +164,10 @@ void SettingsDialog::onInit()
         addGroup(std::move(g));
     }
 
-    //  Group 4: Colors tab
+    //  Group 4: Theme tab
     {
         FocusGroup g;
-        g.title = " Colors "; g.hotkey = 'h';       // Alt+H: the theme list
+        g.title = " Theme "; g.hotkey = '\0';       // Alt+H selects the page itself
         g.box_x = 2; g.box_y = CONTENT_Y; g.box_w = INNER_W; g.box_h = CONTENT_H;
         g.draw_widgets_manually = true;
         g.radiolists.push_back({ themes_, temp_theme_selected_, temp_theme_cursor_,
@@ -335,11 +341,25 @@ void SettingsDialog::onDraw(Renderer& renderer, int sx, int sy)
 #endif
         break;
     }
-    case 2: {   //  Colors
+    case 2: {   //  Theme
+        // Moving through the list is the preview: the highlighted theme is
+        // applied, so this dialog and the editor behind it (repainted every
+        // frame through the background callback) are drawn in it.
+        if (temp_theme_cursor_ != previewed_cursor_) previewTheme(temp_theme_cursor_);
+
         bool focused = (getFocusedGroup() == GRP_COLORS);
         auto& g = groups()[GRP_COLORS];
         for (auto& rl : g.radiolists)
             rl.draw(renderer, sx, sy, focused);
+
+        // Drawn at sx+4 inside a box W wide: anything longer than this runs
+        // through the right border, so it is cut to what is actually there.
+        {
+            const std::string hint = "Shown live - Cancel restores the current theme.";
+            renderer.drawText(sx + 4, sy + CONTENT_Y + CONTENT_H - 1,
+                              hint.substr(0, std::max(0, W - 6)),
+                              Renderer::CP_DIALOG, A_DIM);
+        }
         break;
     }
     }
@@ -393,6 +413,32 @@ bool SettingsDialog::onTab(bool forward)
     return false;
 }
 
+//  previewTheme() / restoreTheme()
+
+void SettingsDialog::previewTheme(int idx)
+{
+    previewed_cursor_ = idx;
+    if (idx < 0 || idx >= (int)themes_.size()) return;
+
+    const std::string& name = themes_[idx];
+    // The highlight is the choice: Ok and Apply commit whatever is on screen,
+    // so there is no way to leave the dialog with a theme you never saw.
+    temp_theme_selected_ = idx;
+
+    if (name == shown_theme_) return;
+    if (!themes_json_.contains(name)) return;
+    renderer_.loadColors(themes_json_[name]);
+    shown_theme_ = name;
+}
+
+void SettingsDialog::restoreTheme()
+{
+    if (shown_theme_ == entry_theme_) return;
+    if (!themes_json_.contains(entry_theme_)) return;
+    renderer_.loadColors(themes_json_[entry_theme_]);
+    shown_theme_ = entry_theme_;
+}
+
 //  applySettings()
 
 void SettingsDialog::applySettings()
@@ -416,5 +462,8 @@ void SettingsDialog::applySettings()
     config_.show_inline_diagnostics = temp_inline_diag_;
     config_.syntax_highlight  = temp_syntax_highlight_;
     config_.color_scheme_name = themes_[temp_theme_selected_];
-    renderer_.loadColors(configManager_.loadThemes()[config_.color_scheme_name]);
+    // Normally already on screen from the preview; loaded again so Apply is
+    // correct even when the Theme page was never opened.
+    renderer_.loadColors(themes_json_[config_.color_scheme_name]);
+    shown_theme_ = entry_theme_ = config_.color_scheme_name;
 }

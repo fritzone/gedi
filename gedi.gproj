@@ -1,0 +1,94 @@
+# gedi project file
+version: 1
+name: gedi
+build_system: cmake
+cpp_standard: c++17
+build_file: CMakeLists.txt
+cmake_build_dir: build
+include_dir: .
+include_dir: graphics_engine
+include_dir: sdl2/include
+include_dir: thirdparty/llvm/include
+define: GEDI_GUI
+define: GEDI_HAVE_SDL_IMAGE
+define: NOMINMAX
+
+[target]
+name: gedi-gui
+type: executable
+source: gedi.cpp
+source: EditorBuffer.cpp
+source: Renderer.cpp
+source: TextEditor.cpp
+source: SyntaxHighlighter.cpp
+source: ClangHighlighter.cpp
+source: FileBrowser.cpp
+source: ConfigManager.cpp
+source: BuildSystem.cpp
+source: ProcessRunner.cpp
+source: SearchEngine.cpp
+source: HelpProvider.cpp
+source: BufferManager.cpp
+source: CompletionEngine.cpp
+source: KeyBindings.cpp
+source: MessageDialog.cpp
+source: AboutDialog.cpp
+source: QuestionDialog.cpp
+source: SettingsDialog.cpp
+source: ReplaceDialog.cpp
+source: GoToLineDialog.cpp
+source: CompileOptionsDialog.cpp
+source: CompilerDialog.cpp
+source: CompilerDefs.cpp
+source: BuildOutputDialog.cpp
+source: HelpDialog.cpp
+source: NewProjectDialog.cpp
+source: AddFileDialog.cpp
+source: GediProject.cpp
+source: MakefileImporter.cpp
+source: CMakeImporter.cpp
+source: ProjectPropertiesDialog.cpp
+source: TargetDialog.cpp
+source: PickTargetDialog.cpp
+source: FileSearch.cpp
+source: FindInFilesDialog.cpp
+source: QuickOpenDialog.cpp
+source: ClangOutline.cpp
+source: utils.cpp
+source: TemplateEngine.cpp
+source: DialogBase.cpp
+source: DependencyChecker.cpp
+source: ToolchainDetect.cpp
+source: platform_compat.cpp
+source: debugger/DebuggerFactory.cpp
+source: debugger/GdbDebugger.cpp
+source: curses_compat.cpp
+source: graphics_engine/VgaTextEngine.cpp
+
+[target]
+name: gedi-mkinstall
+type: executable
+source: installer/builder/main.cpp
+source: installer/common/Yaml.cpp
+source: installer/common/Archive.cpp
+
+[target]
+name: setup-stub
+type: executable
+source: installer/stub/main.cpp
+source: installer/stub/Wizard.cpp
+source: installer/stub/Payload.cpp
+source: installer/stub/Install.cpp
+source: installer/common/Yaml.cpp
+source: installer/common/Archive.cpp
+source: Renderer.cpp
+source: DialogBase.cpp
+source: FileBrowser.cpp
+source: utils.cpp
+source: ToolchainDetect.cpp
+source: platform_compat.cpp
+source: curses_compat.cpp
+source: graphics_engine/VgaTextEngine.cpp
+
+[compiler_settings]
+cpp_standard: c++17

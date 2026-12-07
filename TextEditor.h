@@ -353,7 +353,7 @@ private:
     // Import a Makefile as a project (Project > Open Project on a makefile).
     // Open Project on a CMakeLists.txt: asks for a build directory, lets CMake
     // configure it and builds the project model from what CMake reports.
-    void ImportCMakeProject(const std::string& cmakelists);
+    void ImportCMakeProject(const std::string& cmakelists, bool parent_settled = false);
     void ImportMakefileProject(const std::string& makefile);
     // Open the files of a freshly loaded m_project in the editor.
     void activateLoadedProject();

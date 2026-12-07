@@ -1,6 +1,7 @@
 #include "ConfigManager.h"
 #include "DependencyChecker.h"
 #include <fstream>
+#include <map>
 #include <filesystem>
 #include <iostream>
 #include <iomanip>
@@ -43,7 +44,18 @@ void ConfigManager::loadConfig(Config& config) {
             if (data.contains("syntax_highlight")) config.syntax_highlight = data["syntax_highlight"];
             if (data.contains("show_whitespace"))  config.show_whitespace  = data["show_whitespace"];
             if (data.contains("show_inline_diagnostics")) config.show_inline_diagnostics = data["show_inline_diagnostics"];
-            if (data.contains("color_scheme")) config.color_scheme_name = data["color_scheme"];
+            if (data.contains("color_scheme")) {
+                config.color_scheme_name = data["color_scheme"];
+                // Schemes that have been renamed. Without this a config written
+                // by an older build names a scheme that no longer exists, and
+                // the editor falls back to whichever one happens to be first.
+                static const std::map<std::string, std::string> renamed = {
+                    { "Borland Classic", "Classic" },
+                    { "Borland",         "Classic" },   // its intermediate name
+                };
+                auto rn = renamed.find(config.color_scheme_name);
+                if (rn != renamed.end()) config.color_scheme_name = rn->second;
+            }
             if (data.contains("compile_mode")) config.compile_mode = data["compile_mode"];
             if (data.contains("optimization_level")) config.optimization_level = data["optimization_level"];
             if (data.contains("security_flags")) config.security_flags = data["security_flags"].get<std::vector<bool>>();

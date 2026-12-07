@@ -22,6 +22,12 @@ bool ends_with(const std::string& str, const std::string& suffix);
 
 std::vector<std::string> wrap_text(const std::string& text, int width);
 
+// Split on '\n' first, then word-wrap each paragraph to `width`. What every
+// dialog that shows a block of text needs: a message with its own line breaks
+// keeps them, and a line too long for the box is broken rather than drawn
+// through the frame and off the screen.
+std::vector<std::string> wrap_message(const std::string& text, int width);
+
 std::string get_full_path(const std::string& filename_part);
 
 std::string get_filename_from_path(const std::string& full_path);

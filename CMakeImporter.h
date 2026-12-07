@@ -47,6 +47,20 @@ public:
     // True for a file named CMakeLists.txt, whatever its directory.
     static bool looksLikeCMakeLists(const std::string& path);
 
+    // True when this CMakeLists.txt can be configured on its own: it calls
+    // project(). A file in a subdirectory of a larger project usually does not
+    // - it is pulled in by add_subdirectory() and leans on variables, targets
+    // and toolchain settings the top-level file establishes - and CMake refuses
+    // it with "no project() command is present".
+    static bool isTopLevel(const std::string& path);
+
+    // The top-level CMakeLists.txt of the project `path` belongs to, or "" when
+    // it is already the top one (or nothing above it looks like a project).
+    // Walks up the directory tree, prefers the highest ancestor that calls
+    // project(), and stops at a repository root so an unrelated CMakeLists.txt
+    // further up cannot be mistaken for this project's.
+    static std::string findRootCMakeLists(const std::string& path);
+
     // Where a build directory would go by default: <source dir>/build.
     static std::string defaultBuildDir(const std::string& cmakelists_path);
 
