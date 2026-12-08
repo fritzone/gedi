@@ -753,7 +753,12 @@ HandleResult DialogBase::dispatchMouse(const MEVENT& ev, int startx, int starty)
             return HandleResult::CONTINUE;
         }
     }
-    // ...and the wheel scrolls it.
+    // A subclass that drives its own scrollbar needs the drag and the wheel,
+    // not only the press - but an open dropdown owns the mouse first.
+    if (!ComboBox::s_open && onMouseAny(ev, startx, starty))
+        return HandleResult::CONTINUE;
+
+    // ...and the wheel scrolls the open list.
     if (ComboBox::s_open && (is_scroll_up || is_scroll_dn)) {
         ComboBox::s_open->handleWheel(is_scroll_up);
         return HandleResult::CONTINUE;

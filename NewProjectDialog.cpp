@@ -398,7 +398,7 @@ void NewProjectDialog::onDraw(Renderer& renderer, int startx, int starty)
             // Browse button (right of the path field; its shadow uses the row below)
             const bool browse_focused = grp_focused && (inner_focus == PATH_INNER_BROWSE);
             renderer.drawButton(startx + BROWSE_BTN_X, starty + BROWSE_BTN_Y, BROWSE_LABEL,
-                                browse_focused, customPressed());
+                                browse_focused, customPressed() && browse_focused);
 
             // Checkbox row
             const int fy3 = starty + PATH_BOX_Y + 3;

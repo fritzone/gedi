@@ -80,6 +80,13 @@ protected:
     // this is only for controls a subclass paints itself.
     virtual bool onMouseClick(const MEVENT& /*ev*/, int /*startx*/, int /*starty*/) { return false; }
 
+    // Every mouse event - press, drag, release and wheel - before any of the
+    // built-in hit-testing. onMouseClick above is for presses alone, which is
+    // enough to pick something but not to drag a scrollbar thumb or spin a
+    // wheel: both need the moves and the release that follow the press.
+    // Return true to consume the event.
+    virtual bool onMouseAny(const MEVENT& /*ev*/, int /*startx*/, int /*starty*/) { return false; }
+
     // Optional: set a callback that redraws the background each frame before the
     // dialog is painted on top. Used by dialogs (e.g. Replace) that need the
     // editor content to stay live while the dialog is open.
@@ -144,9 +151,16 @@ protected:
     }
 
     // A button the subclass draws itself (outside the ButtonRow): run the same
-    // press animation as the standard buttons, then call `action`. While the
-    // pressed frame is drawn, customPressed() is true - draw the button with
-    // Renderer::drawButton(..., pressed = customPressed()).
+    // press animation as the standard buttons, then call `action`.
+    //
+    // While the pressed frame is drawn, customPressed() is true. It says that
+    // SOME hand-drawn button is being pressed, not which one, so a page with
+    // more than one must draw each as
+    //
+    //     drawButton(..., selected, customPressed() && selected)
+    //
+    // exactly as ButtonRow::draw does. Passing customPressed() on its own
+    // pushes every button on the page in at once.
     void armCustomPress(std::function<HandleResult()> action) {
         custom_action_  = std::move(action);
         custom_pressed_ = true;

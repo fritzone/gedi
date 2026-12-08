@@ -55,6 +55,7 @@ private:
     bool onTab(bool forward) override;
     bool onAltKey(char lower) override;
     bool onMouseClick(const MEVENT& ev, int startx, int starty) override;
+    bool onMouseAny  (const MEVENT& ev, int startx, int starty) override;
     bool onPlaceCursor(Renderer& renderer, int sx, int sy) override;
     void onTabPageChanged(int active) override;
 
@@ -63,15 +64,18 @@ private:
     static constexpr int PAGE_NEW  = 1;    // introduce one gedi has no definition for
     static constexpr int PAGE_LIST = 2;    // every definition, with its own setup
 
-    //  Layout. The "in use" header stays on every page - it is the dialog's
-    //  subject - then the tab bar, the page, and the buttons.
+    //  Layout: the tab bar, the page, the buttons. There used to be an "in
+    //  use" header above the tabs, but the In Use page is that header - it
+    //  names the compiler, its path and its directories - so the two said the
+    //  same thing and the dialog was three rows taller for it.
     static constexpr int W         = 76;
     static constexpr int INNER_W   = W - 4;
-    static constexpr int CUR_Y     = 1;
-    static constexpr int CURP_Y    = 2;
-    static constexpr int TAB_Y     = 4;    // the control draws its rule on TAB_Y+1
-    static constexpr int CONTENT_Y = 6;
-    static constexpr int CONTENT_H = 12;
+    static constexpr int TAB_Y     = 1;    // the control draws its rule on TAB_Y+1
+    static constexpr int CONTENT_Y = 3;
+    // 13, not 12: the New Compiler page puts Create one row below the last
+    // "Based on" entry, and with all five kinds present that row was the one
+    // the note line is drawn on - which blanked the button every frame.
+    static constexpr int CONTENT_H = 13;
     static constexpr int BTN_Y     = CONTENT_Y + CONTENT_H + 1;
     static constexpr int H         = BTN_Y + 3;
 
@@ -88,6 +92,14 @@ private:
     static constexpr int LIST_ROWS = 9;
     static constexpr int RIGHT_X   = LIST_X + LIST_W + 2;
     static constexpr int RIGHT_W   = W - RIGHT_X - 3;
+    // The highlighted compiler's name heads the right-hand column. It wraps:
+    // the shipped names reach 37 characters and one a user writes can be any
+    // length, where a single row would just cut it off.
+    static constexpr int NAME_ROWS = 2;
+    static constexpr int PATH_ROW  = NAME_ROWS;          // "Path:" label
+    static constexpr int INC_ROW   = PATH_ROW + 2;       // include label
+    static constexpr int LIB_ROW   = INC_ROW + 2;        // library label
+    static constexpr int BTNS_ROW  = LIB_ROW + 3;        // Locate / Test / Use
 
     static std::vector<std::string> wrapDescription(const std::string& text);
 

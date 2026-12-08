@@ -366,11 +366,18 @@ void CompilerDialog::drawUsePage(Renderer& renderer, int sx, int sy)
     if (pathUsable()) {
         renderer.drawText(sx + 3, sy + path_row, "Path:", Renderer::CP_DIALOG);
         path_.draw(renderer, sx + FIELD_X, sy + path_row, FIELD_W);
+        const bool browse_sel = grp && inner == USE_BROWSE;
         renderer.drawButton(sx + BROWSE_X, sy + path_row, " &Browse ",
-                            grp && inner == USE_BROWSE, customPressed());
+                            browse_sel, customPressed() && browse_sel);
     } else {
         line(path_row, "Located automatically.", Renderer::CP_DIALOG);
     }
+
+    // What the compiler in use says it is. Only while the selection still is
+    // that compiler: after switching the combo the banner would belong to a
+    // different one, and the note at the bottom speaks for the new pick.
+    if (!changed_ && !current_desc_.empty())
+        line(CONTENT_Y + 6, "In use - " + current_desc_, Renderer::CP_DIALOG, A_DIM);
 
     const auto& tc = config_.toolchain;
     if (!tc.include_dirs.empty() || !tc.lib_dirs.empty()) {
@@ -502,8 +509,13 @@ void CompilerDialog::drawNewPage(Renderer& renderer, int sx, int sy)
 
     renderer.drawText(sx + 3, sy + y0 + 2, "Executable:", Renderer::CP_DIALOG);
     new_exe_.draw(renderer, sx + FIELD_X, sy + y0 + 2, FIELD_W);
-    renderer.drawButton(sx + BROWSE_X, sy + y0 + 2, " &Browse ",
-                        grp && inner == NEW_BROWSE, customPressed());
+    // Only the focused button may draw itself pressed; see page 3 below.
+    auto pageButton = [&](int x, int y, const char* label, int stop) {
+        const bool sel = grp && inner == stop;
+        renderer.drawButton(x, y, label, sel, customPressed() && sel);
+    };
+
+    pageButton(sx + BROWSE_X, sy + y0 + 2, " &Browse ", NEW_BROWSE);
 
     renderer.drawText(sx + 3, sy + y0 + 4, "Based on:", Renderer::CP_DIALOG);
     for (int i = 0; i < (int)bases_.size(); ++i) {
@@ -522,8 +534,7 @@ void CompilerDialog::drawNewPage(Renderer& renderer, int sx, int sy)
     renderer.drawStyledText(sx + 7, sy + cross_y, "C&ross compiler (its programs do not run here)",
                             Renderer::CP_DIALOG);
 
-    renderer.drawButton(sx + 3, sy + cross_y + 1, " C&reate ",
-                        grp && inner == NEW_CREATE, customPressed());
+    pageButton(sx + 3, sy + cross_y + 1, " C&reate ", NEW_CREATE);
 
     std::string note = new_note_;
     if ((int)note.size() > W - 6) note = note.substr(0, W - 9) + "...";
@@ -589,7 +600,21 @@ void CompilerDialog::syncListSelection()
 
     auto pit = list_paths_.find(id);
     if (pit == list_paths_.end()) {
-        const std::string found = toolchain::findOnPath(setupKind(defs_[list_cursor_]->setup));
+        // What is on PATH under this kind's usual names - kept only when it
+        // identifies as this compiler. The bundled toolchain ships a g++.exe
+        // that is really Clang: it matches GCC by name and Clang by banner, so
+        // it identifies as neither, and the GCC row would otherwise claim to
+        // have located GCC while everything it reported came from Clang.
+        //
+        // A positive match is required because this is a guess made on the
+        // user's behalf. Anything else leaves the row empty, and Locate is
+        // there to point at the real thing.
+        std::string found = toolchain::findOnPath(setupKind(defs_[list_cursor_]->setup));
+        if (!found.empty()) {
+            const compilers::Definition* ident =
+                compilers::Registry::instance().identify(found);
+            if (!ident || ident->id != id) found.clear();
+        }
         list_paths_[id] = found;
     }
     list_path_.set(list_paths_[id]);
@@ -639,7 +664,23 @@ void CompilerDialog::testInList()
     }
     list_paths_[d.id] = s.cxx;
     const std::string banner = toolchain::versionOf(s.cxx);
-    list_note_ = banner.empty() ? "It runs, but reported no version." : banner;
+
+    // A banner that belongs to another compiler is the useful thing to say:
+    // printing it on its own under this row reads as if this row's compiler
+    // said it.
+    const compilers::Definition* ident = compilers::Registry::instance().identify(s.cxx);
+    if (ident && ident->id != d.id) {
+        list_note_ = "This is " + ident->name + ", not " + d.name +
+                     (banner.empty() ? "." : ": " + banner);
+        list_note_color_ = 1;
+        return;
+    }
+
+    // Named after the executable, not after the row: a banner printed under
+    // "GCC" reads as GCC's own words, and the thing that ran may not be it.
+    const std::string who = std::filesystem::path(s.cxx).filename().string();
+    list_note_ = banner.empty() ? (who + " runs, but reported no version.")
+                                : (who + ": " + banner);
     list_note_color_ = 0;
 }
 
@@ -685,7 +726,8 @@ void CompilerDialog::drawListPage(Renderer& renderer, int sx, int sy)
     list_bar_.layout(sx + LIST_X + LIST_W - 1, sy + y0 + 1, LIST_ROWS, true,
                      total, LIST_ROWS, list_top_);
     const bool bar_shown = list_bar_.needed();
-    const int  name_w    = LIST_W - 1 - (bar_shown ? 1 : 0);
+    // Up to the bar, with nothing between: only the bar's own column is taken.
+    const int  name_w    = LIST_W - (bar_shown ? 1 : 0);
 
     for (int i = 0; i < LIST_ROWS; ++i) {
         const int idx = list_top_ + i;
@@ -703,18 +745,43 @@ void CompilerDialog::drawListPage(Renderer& renderer, int sx, int sy)
     }
     if (bar_shown) list_bar_.draw(renderer, Renderer::CP_DIALOG_TITLE);
 
-    // The highlighted compiler's own set-up.
+    // The highlighted compiler's own set-up, under its name. The list cuts a
+    // long name to the column it has; this says the whole of it.
     const int fx = sx + RIGHT_X;
-    renderer.drawText(fx, sy + y0, "Path:", Renderer::CP_DIALOG);
-    list_path_.draw(renderer, fx, sy + y0 + 1, RIGHT_W);
-    renderer.drawText(fx, sy + y0 + 2, "Include directories (; separated):", Renderer::CP_DIALOG);
-    list_inc_.draw(renderer, fx, sy + y0 + 3, RIGHT_W);
-    renderer.drawText(fx, sy + y0 + 4, "Library directories (; separated):", Renderer::CP_DIALOG);
-    list_lib_.draw(renderer, fx, sy + y0 + 5, RIGHT_W);
+    {
+        const std::string full = (list_cursor_ >= 0 && list_cursor_ < total)
+                                     ? defs_[list_cursor_]->name : std::string();
+        std::vector<std::string> rows = wrap_message(full, RIGHT_W);
+        if ((int)rows.size() > NAME_ROWS) {
+            rows.resize(NAME_ROWS);
+            std::string& last = rows.back();
+            if ((int)last.size() > RIGHT_W - 3) last = last.substr(0, RIGHT_W - 3);
+            last += "...";
+        }
+        for (int i = 0; i < NAME_ROWS; ++i) {
+            std::string row = i < (int)rows.size() ? rows[i] : std::string();
+            row.resize(RIGHT_W, ' ');
+            renderer.drawText(fx, sy + y0 + i, row, Renderer::CP_DIALOG, A_BOLD);
+        }
+    }
 
-    renderer.drawButton(fx,      sy + y0 + 7, " &Locate ", grp && inner == LST_LOCATE, customPressed());
-    renderer.drawButton(fx + 11, sy + y0 + 7, " &Test ",   grp && inner == LST_TEST,   customPressed());
-    renderer.drawButton(fx + 20, sy + y0 + 7, " &Use ",    grp && inner == LST_USE,    customPressed());
+    renderer.drawText(fx, sy + y0 + PATH_ROW, "Path:", Renderer::CP_DIALOG);
+    list_path_.draw(renderer, fx, sy + y0 + PATH_ROW + 1, RIGHT_W);
+    renderer.drawText(fx, sy + y0 + INC_ROW, "Include directories (; separated):", Renderer::CP_DIALOG);
+    list_inc_.draw(renderer, fx, sy + y0 + INC_ROW + 1, RIGHT_W);
+    renderer.drawText(fx, sy + y0 + LIB_ROW, "Library directories (; separated):", Renderer::CP_DIALOG);
+    list_lib_.draw(renderer, fx, sy + y0 + LIB_ROW + 1, RIGHT_W);
+
+    // customPressed() says "a press animation is running", not which button it
+    // is for: passing it to all three drew Locate, Test and Use pushed in
+    // together whichever one was activated.
+    auto pageButton = [&](int x, const char* label, int stop) {
+        const bool sel = grp && inner == stop;
+        renderer.drawButton(x, sy + y0 + BTNS_ROW, label, sel, customPressed() && sel);
+    };
+    pageButton(fx,      " &Locate ", LST_LOCATE);
+    pageButton(fx + 11, " &Test ",   LST_TEST);
+    pageButton(fx + 20, " &Use ",    LST_USE);
 
     std::string note = list_note_;
     if ((int)note.size() > W - 6) note = note.substr(0, W - 9) + "...";
@@ -850,15 +917,6 @@ void CompilerDialog::onDraw(Renderer& renderer, int sx, int sy)
         renderer.drawText(sx + 3, sy + row, t, color, style);
     };
 
-    //  What is in use now - shown on every page.
-    std::string cur = "In use: ";
-    if (!current_desc_.empty() && current_desc_.rfind(current_name_, 0) == 0) cur += current_desc_;
-    else cur += current_name_ + (current_desc_.empty() ? "" : "  -  " + current_desc_);
-    line(CUR_Y, cur, Renderer::CP_DIALOG, A_BOLD);
-    line(CURP_Y, config_.toolchain.cxx.empty() ? std::string("        (no compiler recorded)")
-                                               : "        " + config_.toolchain.cxx,
-         Renderer::CP_DIALOG);
-
     // Blank the page area, so switching pages leaves nothing behind.
     for (int i = 0; i < CONTENT_H; ++i)
         line(CONTENT_Y + i, "", Renderer::CP_DIALOG);
@@ -892,7 +950,8 @@ bool CompilerDialog::onPlaceCursor(Renderer& renderer, int sx, int sy)
         if (page() == PAGE_LIST && (inner == LST_PATH || inner == LST_INC || inner == LST_LIB)) {
             LineField& f = inner == LST_PATH ? list_path_
                          : inner == LST_INC  ? list_inc_ : list_lib_;
-            const int row = inner == LST_PATH ? 1 : inner == LST_INC ? 3 : 5;
+            const int row = inner == LST_PATH ? PATH_ROW + 1
+                          : inner == LST_INC  ? INC_ROW  + 1 : LIB_ROW + 1;
             renderer.showCursor();
             move(sy + CONTENT_Y + row, f.cursorX(sx + RIGHT_X, RIGHT_W));
             return true;
@@ -976,6 +1035,55 @@ bool CompilerDialog::onAltKey(char lower)
     return false;
 }
 
+// The compiler list's scrollbar, and the wheel over the list. Both need the
+// events onMouseClick never gets: a drag is motion plus a release, and the
+// wheel is neither a press nor a click.
+bool CompilerDialog::onMouseAny(const MEVENT& ev, int startx, int starty)
+{
+    if (page() != PAGE_LIST) { list_bar_.cancelDrag(); return false; }
+
+    const bool press   = (ev.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)) != 0;
+    const bool release = (ev.bstate & BUTTON1_RELEASED) != 0;
+    const bool motion  = (ev.bstate & (BUTTON1_MOTION | REPORT_MOUSE_POSITION)) != 0;
+    const bool up      = (ev.bstate & BUTTON4_PRESSED) != 0;
+    const bool down    = (ev.bstate & BUTTON5_PRESSED) != 0;
+
+    const int total = (int)defs_.size();
+    const int max_top = std::max(0, total - LIST_ROWS);
+
+    // Keep the highlight on a row that is actually shown, as every other
+    // scrolling view here does.
+    auto followScroll = [&]() {
+        list_top_ = std::clamp(list_top_, 0, max_top);
+        const int first = list_top_, last = list_top_ + LIST_ROWS - 1;
+        if (list_cursor_ < first || list_cursor_ > last) {
+            list_cursor_ = std::clamp(list_cursor_, first, std::min(last, total - 1));
+            syncListSelection();
+        }
+    };
+
+    if (up || down) {
+        const int first = starty + CONTENT_Y + 1;
+        if (ev.y >= first && ev.y < first + LIST_ROWS &&
+            ev.x >= startx + LIST_X && ev.x < startx + LIST_X + LIST_W) {
+            list_top_ += up ? -3 : 3;
+            followScroll();
+            return true;
+        }
+        return false;
+    }
+
+    int new_top = list_top_;
+    if (list_bar_.mouse(ev.x, ev.y, press, motion, release, new_top)) {
+        setGroupFocus(GRP_PAGE);
+        groups()[GRP_PAGE].inner_focus = LST_LIST;
+        list_top_ = new_top;
+        followScroll();
+        return true;
+    }
+    return false;
+}
+
 bool CompilerDialog::onMouseClick(const MEVENT& ev, int startx, int starty)
 {
     if (page() == PAGE_USE) {
@@ -1002,10 +1110,12 @@ bool CompilerDialog::onMouseClick(const MEVENT& ev, int startx, int starty)
     }
 
     if (page() == PAGE_LIST) {
-        // The list rows.
+        // The list rows - but not the last column when the scrollbar is in it,
+        // or a click on the bar would pick a row instead of scrolling.
         const int first = starty + CONTENT_Y + 1;
+        const int rows_w = LIST_W - (list_bar_.needed() ? 1 : 0);
         if (ev.y >= first && ev.y < first + LIST_ROWS &&
-            ev.x >= startx + LIST_X && ev.x < startx + LIST_X + LIST_W) {
+            ev.x >= startx + LIST_X && ev.x < startx + LIST_X + rows_w) {
             const int idx = list_top_ + (ev.y - first);
             if (idx >= 0 && idx < (int)defs_.size()) {
                 setGroupFocus(GRP_PAGE);
@@ -1016,7 +1126,7 @@ bool CompilerDialog::onMouseClick(const MEVENT& ev, int startx, int starty)
             return true;
         }
         // The three buttons.
-        if (ev.y == starty + CONTENT_Y + 7) {
+        if (ev.y == starty + CONTENT_Y + BTNS_ROW) {
             const int fx = startx + RIGHT_X;
             if (ev.x >= fx && ev.x < fx + 9)            { setGroupFocus(GRP_PAGE); groups()[GRP_PAGE].inner_focus = LST_LOCATE; armCustomPress([this]() { locateInList(); return HandleResult::CONTINUE; }); return true; }
             if (ev.x >= fx + 11 && ev.x < fx + 18)      { setGroupFocus(GRP_PAGE); groups()[GRP_PAGE].inner_focus = LST_TEST;   armCustomPress([this]() { testInList();   return HandleResult::CONTINUE; }); return true; }
@@ -1024,7 +1134,7 @@ bool CompilerDialog::onMouseClick(const MEVENT& ev, int startx, int starty)
         }
         // The three fields.
         for (int i = 0; i < 3; ++i) {
-            const int row = starty + CONTENT_Y + 1 + i * 2;
+            const int row = starty + CONTENT_Y + PATH_ROW + 1 + i * 2;
             if (ev.y != row) continue;
             if (ev.x < startx + RIGHT_X || ev.x >= startx + RIGHT_X + RIGHT_W) continue;
             setGroupFocus(GRP_PAGE);
@@ -1036,13 +1146,55 @@ bool CompilerDialog::onMouseClick(const MEVENT& ev, int startx, int starty)
         return false;
     }
 
-    // PAGE_NEW
-    if (ev.y == starty + CONTENT_Y + 2 &&
-        ev.x >= startx + BROWSE_X && ev.x < startx + BROWSE_X + BROWSE_W) {
-        setGroupFocus(GRP_PAGE);
-        groups()[GRP_PAGE].inner_focus = NEW_BROWSE;
-        armCustomPress([this]() { browseNew(); return HandleResult::CONTINUE; });
-        return true;
+    // PAGE_NEW. Only Browse was hit-tested here, so clicking Create - the one
+    // thing the page is for - did nothing at all.
+    {
+        const int y0 = starty + CONTENT_Y;
+        auto focusPage = [&](int stop) {
+            setGroupFocus(GRP_PAGE);
+            groups()[GRP_PAGE].inner_focus = stop;
+        };
+
+        if (ev.y == y0 + 2 &&
+            ev.x >= startx + BROWSE_X && ev.x < startx + BROWSE_X + BROWSE_W) {
+            focusPage(NEW_BROWSE);
+            armCustomPress([this]() { browseNew(); return HandleResult::CONTINUE; });
+            return true;
+        }
+
+        // Name and Executable: focus the field and put the caret where clicked.
+        for (int i = 0; i < 2; ++i) {
+            const int row = y0 + i * 2;
+            if (ev.y != row) continue;
+            const int fw = (i == 0) ? (W - FIELD_X - 4) : FIELD_W;
+            if (ev.x < startx + FIELD_X || ev.x >= startx + FIELD_X + fw) continue;
+            LineField& f = (i == 0) ? new_name_ : new_exe_;
+            focusPage(i == 0 ? NEW_NAME : NEW_EXE);
+            f.cursor = std::min((int)f.text.size(), f.scroll + (ev.x - startx - FIELD_X));
+            if (i == 0) new_name_edited_ = true;
+            return true;
+        }
+
+        // The "Based on" rows.
+        for (int i = 0; i < (int)bases_.size(); ++i) {
+            if (ev.y != y0 + 4 + i) continue;
+            if (ev.x < startx + FIELD_X) continue;
+            focusPage(NEW_BASE);
+            new_base_ = new_base_cursor_ = i;
+            return true;
+        }
+
+        const int cross_y = y0 + 4 + (int)bases_.size() + 1;
+        if (ev.y == cross_y && ev.x >= startx + 3 && ev.x < startx + 3 + 48) {
+            focusPage(NEW_CROSS);
+            new_cross_ = !new_cross_;
+            return true;
+        }
+        if (ev.y == cross_y + 1 && ev.x >= startx + 3 && ev.x < startx + 3 + 9) {
+            focusPage(NEW_CREATE);
+            armCustomPress([this]() { createNew(); return HandleResult::CONTINUE; });
+            return true;
+        }
     }
     return false;
 }

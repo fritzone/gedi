@@ -22,7 +22,17 @@ std::vector<std::string> wrap_message(const std::string& text, int width)
         // A trailing '\r' from a CRLF source would otherwise be drawn as a glyph.
         if (!para.empty() && para.back() == '\r') para.pop_back();
 
-        for (const std::string& l : wrap_text(para, width)) {
+        std::vector<std::string> wrapped = wrap_text(para, width);
+        // wrap_text breaks at spaces and hands back an empty first line when
+        // the first word alone is too wide - a long path, an unbroken name.
+        // Drawn as-is that is a blank row above the text, which reads as a
+        // missing label. A paragraph that is itself empty still yields its
+        // blank line, so deliberate spacing survives.
+        if (!para.empty())
+            while (!wrapped.empty() && wrapped.front().empty())
+                wrapped.erase(wrapped.begin());
+
+        for (const std::string& l : wrapped) {
             // wrap_text breaks at spaces; a long word (a path has no spaces)
             // still has to be cut, or it runs out of the box.
             std::string rest = l;
